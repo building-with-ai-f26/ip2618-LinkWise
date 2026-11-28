@@ -94,11 +94,25 @@ const ScheduleService = {
   doc: null,
   _scheduledDocs: [],            // additional SCHEDULED documents (PATH / HBLR)
   _schedMetaByService: {},       // serviceId -> owning scheduled doc's _meta
+  
+  // Backward compatibility: map legacy service IDs to current IDs (for pre-existing saved commutes)
+  _legacyIdMap: {
+    'hblr_port_imperial_to_hoboken': 'hblr_port_imperial_to_hblr_hoboken',
+    'hblr_hoboken_to_port_imperial': 'hblr_hoboken_to_hblr_port_imperial',
+    'path_hoboken_to_33rd': 'path_hoboken_to_path_33rd'
+  },
+  
+  // Resolve a service ID, checking legacy aliases first
+  _resolveServiceId(id) {
+    return this._legacyIdMap[id] || id;
+  },
+  
   init(doc) { this.doc = doc; this._scheduledDocs = []; this._schedMetaByService = {}; },
 
-  // Merge a preprocessed SCHEDULED document (from tools/build_schedules.mjs) into
-  // the live service catalog. Operators/stations/services are added (deduped by id)
-  // so every existing accessor keeps working uniformly. Safe if the file is absent.
+  // Merge a preprocessed SCHEDULED/DEMO document into the live service catalog.
+  // Operators/stations/services are added (deduped by id). If a service with the
+  // same ID already exists (e.g. a MOCK placeholder), and the new service is DEMO
+  // or SCHEDULED, it replaces the placeholder ("upgrading" it). Safe if file is absent.
   addScheduledDoc(sdoc) {
     if (!sdoc || !Array.isArray(sdoc.services)) return;
     this._scheduledDocs.push(sdoc);
@@ -106,14 +120,25 @@ const ScheduleService = {
     for (const op of (sdoc.operators || [])) if (!this.doc.operators.some(o => o.id === op.id)) this.doc.operators.push(op);
     for (const st of (sdoc.stations || [])) if (!this.doc.stations.some(s => s.id === st.id)) this.doc.stations.push(st);
     for (const sv of sdoc.services) {
-      if (!this.doc.services.some(s => s.id === sv.id)) this.doc.services.push(sv);
+      const existingIdx = this.doc.services.findIndex(s => s.id === sv.id);
+      if (existingIdx >= 0 && (sv.dataBasis === 'demo' || sv.dataBasis === 'scheduled')) {
+        // Replace existing MOCK placeholder with DEMO/SCHEDULED service
+        this.doc.services[existingIdx] = sv;
+      } else if (existingIdx < 0) {
+        // Add new service
+        this.doc.services.push(sv);
+      }
+      // Track metadata for all DEMO/SCHEDULED services
       this._schedMetaByService[sv.id] = meta;
     }
   },
 
   operator(id) { return this.doc.operators.find(o => o.id === id) || null; },
   station(id) { return this.doc.stations.find(s => s.id === id) || null; },
-  service(id) { return this.doc.services.find(s => s.id === id) || null; },
+  service(id) { 
+    const resolvedId = this._resolveServiceId(id);
+    return this.doc.services.find(s => s.id === resolvedId) || null; 
+  },
   get services() { return this.doc.services; },
   get sampleCommutes() {
     let out = (this.doc.sampleCommutes || []).slice();
@@ -1654,7 +1679,7 @@ function renderOnboarding() {
       <button type="button" class="btn" id="saveCommuteBtn">Save commute</button>
       <button type="button" class="btn btn-ghost" id="cancelCommuteBtn">Cancel</button>
     </div>
-    <p class="cd-note">PATH / Hudson-Bergen Light Rail legs use <strong>SCHEDULED</strong> published times when available; other legs use illustrative <strong>MOCK</strong> data. Not live transit information.</p>`;
+    <p class="cd-note">Port Imperial → Hoboken → 33rd Street uses clearly-labeled <strong>SIMULATED</strong> times (DEMO). Times Square uses <strong>LIVE</strong> MTA data. These are NOT real PATH/HBLR schedules.</p>`;
 
   // Wire up inputs.
   el('draftName').addEventListener('input', e => { draft.name = e.target.value; });
