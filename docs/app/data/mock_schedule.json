@@ -1,10 +1,10 @@
 {
   "_meta": {
     "dataBasis": "illustrative-mock",
-    "disclaimer": "ILLUSTRATIVE MOCK DATA for the LinkWise prototype. All operators, stations, directions, and departure times below are hand-entered recurring EXAMPLES, NOT live or verified PATH / NJ Transit / Hudson-Bergen Light Rail schedules. Do NOT treat these as real-time information. The structure is designed so a real schedule/service API can replace this file later (see ScheduleService in app.js).",
+    "disclaimer": "MOCK + DEMO DATA for the LinkWise prototype. The Port Imperial → Hoboken Terminal → 33rd Street corridor uses SIMULATED times from the demo dataset (clearly labeled DEMO, not real schedules). MTA Times Square uses LIVE real-time data. Other routes are illustrative MOCK examples.",
     "timezoneNote": "Times are local clock times (HH:MM, 24h) and are interpreted against the rider's browser clock. The prototype assumes the browser clock is NYC local time.",
-    "validDaysNote": "validDays uses 0=Sunday .. 6=Saturday. These example services run weekdays (Mon-Fri) only.",
-    "liveNote": "Services flagged with \"live\": true are NOT mock. They are powered at runtime by the official MTA GTFS-Realtime feed (no API key, public, CORS-enabled). See ScheduleService live-adapter code in app.js. Only the clearly-labeled 'Live API Demo (MTA)' commute uses live data; all PATH / NJ Transit / Hudson-Bergen Light Rail times remain illustrative MOCK."
+    "demoNote": "Services with dataBasis: 'demo' use the synthetic demo_schedule.json dataset and are clearly labeled DEMO / SIMULATED. These are NOT real PATH or HBLR schedules.",
+    "liveNote": "Services flagged with \"live\": true use the official MTA GTFS-Realtime feed (no API key, public, CORS-enabled). Only the MTA Times Square example provides real-time data."
   },
 
   "operators": [
@@ -28,27 +28,27 @@
 
   "services": [
     {
-      "id": "hblr_port_imperial_to_hoboken",
+      "id": "hblr_port_imperial_to_hblr_hoboken",
       "operator": "HBLR",
       "origin": "hblr_port_imperial",
       "destination": "hblr_hoboken",
       "direction": "Southbound toward Hoboken Terminal",
       "line": "Hudson-Bergen Light Rail",
       "validDays": [1, 2, 3, 4, 5],
-      "headwayNote": "MOCK example service, roughly every ~8 min in the AM peak.",
+      "headwayNote": "Upgraded to SIMULATED demo data when demo_schedule.json loads.",
       "departures": [
         "07:32", "07:40", "07:48", "07:56", "08:04", "08:12", "08:20", "08:28", "08:36", "08:44"
       ]
     },
     {
-      "id": "hblr_hoboken_to_port_imperial",
+      "id": "hblr_hoboken_to_hblr_port_imperial",
       "operator": "HBLR",
       "origin": "hblr_hoboken",
       "destination": "hblr_port_imperial",
-      "direction": "Northbound toward Port Imperial",
+      "direction": "Northbound toward Port Imperial (not supported in demo)",
       "line": "Hudson-Bergen Light Rail",
       "validDays": [1, 2, 3, 4, 5],
-      "headwayNote": "MOCK example service, roughly every ~8 min in the PM peak.",
+      "headwayNote": "Reverse direction not available in demo dataset. Use southbound for testing.",
       "departures": [
         "17:18", "17:26", "17:34", "17:42", "17:50", "17:58", "18:06", "18:14", "18:22", "18:30"
       ]
@@ -62,7 +62,7 @@
       "line": "Hoboken \u2013 33rd Street",
       "validDays": [1, 2, 3, 4, 5],
       "stops": ["path_hoboken", "path_9th", "path_33rd"],
-      "headwayNote": "MOCK example service, roughly every ~10 min in the AM peak.",
+      "headwayNote": "Upgraded to SIMULATED demo data when demo_schedule.json loads (via ID alias).",
       "departures": [
         "08:05", "08:15", "08:25", "08:35", "08:45", "08:55", "09:05", "09:15"
       ]

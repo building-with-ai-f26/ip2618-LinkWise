@@ -146,11 +146,12 @@ console.log('\nVALIDATION 2: Station Renaming Affects Only Demo/Mock');
   check('Demo stations use real public names', demoStations.some(s => s.name === 'Port Imperial'));
   check('Hoboken Terminal in demo', demoStations.some(s => s.name === 'Hoboken Terminal'));
   
-  // Check route IDs unchanged (critical for compatibility)
+  // Check backward compatibility via ID aliasing (Build 4 pre-testing fix)
+  // Legacy IDs don't need to be in mock_schedule.json; they're aliased to new IDs
   const mockServices = mockSchedule.services;
-  check('Route ID hblr_port_imperial_to_hoboken unchanged', 
-    mockServices.some(s => s.id === 'hblr_port_imperial_to_hoboken'));
-  check('Route ID path_hoboken_to_33rd unchanged',
+  check('New HBLR ID present in mock_schedule.json', 
+    mockServices.some(s => s.id === 'hblr_port_imperial_to_hblr_hoboken'));
+  check('PATH ID path_hoboken_to_33rd still present',
     mockServices.some(s => s.id === 'path_hoboken_to_33rd'));
   
   // Verify existing user commutes with old route IDs still work
