@@ -228,7 +228,7 @@ function handleTransferFeasibility(commute, now, deps) {
  * Handle missed train questions
  */
 function handleMissedTrain(commute, now, deps) {
-  const { ScheduleService, commutePlan, selectLegDepartures } = deps;
+  const { ScheduleService, commutePlan, selectLegDepartures, calculateJourneyMetrics } = deps;
   
   if (!commute || !commute.legs || !commute.legs[0]) {
     return {
@@ -238,11 +238,36 @@ function handleMissedTrain(commute, now, deps) {
     };
   }
   
-  // For multi-leg commutes, ask which leg was missed
-  // (In this MVP, we'll assume leg 0 was missed for simplicity)
-  // Future: parse "light rail" vs "PATH" or add follow-up questions
+  // For multi-leg commutes, ask which leg was missed (unless it's obvious)
+  if (commute.legs.length > 1) {
+    // Check if question is ambiguous
+    // TODO: Parse "I missed my PATH" or "I missed my light rail" to identify leg
+    // For now, provide clarification with suggestions
+    
+    const originalMetrics = calculateJourneyMetrics ? calculateJourneyMetrics(commute, 0, now) : null;
+    const leg0Info = ScheduleService.describeService(commute.legs[0].serviceId);
+    const leg1Info = ScheduleService.describeService(commute.legs[1].serviceId);
+    
+    // Build clarification options
+    const leg0Time = originalMetrics && originalMetrics.firstDep ? formatTime(originalMetrics.firstDep) : '';
+    const leg1Time = originalMetrics && originalMetrics.secondDep ? formatTime(originalMetrics.secondDep) : '';
+    
+    const leg0Option = `${leg0Info?.operatorName || 'train'} from ${leg0Info?.originName || commute.legs[0].station}${leg0Time ? ', ' + leg0Time : ''}`;
+    const leg1Option = `${leg1Info?.operatorName || 'train'} from ${leg1Info?.originName || commute.legs[1].station}${leg1Time ? ', ' + leg1Time : ''}`;
+    
+    // For this MVP, ask for clarification and suggest specific questions
+    return {
+      text: `Which train did you miss? Your commute has two legs:\n\n• **${leg0Option}**\n• **${leg1Option}**\n\nTry asking "I missed my ${leg0Info?.operatorName || 'first train'}" or "I missed my ${leg1Info?.operatorName || 'second train'}".`,
+      card: null,
+      suggestions: [
+        `I missed my ${leg0Info?.operatorName || 'first train'}`,
+        `I missed my ${leg1Info?.operatorName || 'second train'}`
+      ]
+    };
+  }
   
-  const legIndex = 0; // Assume first leg for now
+  // Single-leg commute: no ambiguity
+  const legIndex = 0;
   const leg = commute.legs[legIndex];
   const serviceId = leg.serviceId;
   
@@ -318,11 +343,21 @@ function handleMissedTrain(commute, now, deps) {
   // Try to recompute downstream journey if multi-leg
   let updatedArrival = null;
   let arrivalDelay = null;
+  let originalArrival = null;
+  let departureDelay = null;
+  
+  // Calculate departure delay
+  if (plannedDeparture) {
+    departureDelay = Math.round((nextTrain.when - plannedDeparture) / 60000);
+  }
   
   if (commute.legs.length > 1 && nextTrain.arr && selectLegDepartures) {
     // Get original metrics for comparison
-    const { calculateJourneyMetrics } = deps;
     const originalMetrics = calculateJourneyMetrics ? calculateJourneyMetrics(commute, 0, now) : null;
+    
+    if (originalMetrics && originalMetrics.finalArr) {
+      originalArrival = originalMetrics.finalArr;
+    }
     
     // Find connecting departure after the new arrival at transfer
     const transferArrival = nextTrain.arr;
@@ -334,21 +369,36 @@ function handleMissedTrain(commute, now, deps) {
       if (connecting.arr) {
         updatedArrival = connecting.arr;
         
-        if (originalMetrics && originalMetrics.finalArr) {
-          arrivalDelay = Math.round((updatedArrival - originalMetrics.finalArr) / 60000);
+        // Calculate ACTUAL arrival delay (may differ from departure delay due to transfer wait)
+        if (originalArrival) {
+          arrivalDelay = Math.round((updatedArrival - originalArrival) / 60000);
         }
       }
     }
   }
   
-  if (updatedArrival && arrivalDelay !== null) {
+  // Build arrival explanation with BOTH departure and arrival delays when they differ
+  if (updatedArrival && arrivalDelay !== null && originalArrival) {
+    const originalArrivalStr = formatTime(originalArrival);
+    const updatedArrivalStr = formatTime(updatedArrival);
+    
     if (arrivalDelay > 0) {
-      explanation += ` You'll arrive at **${formatTime(updatedArrival)}** (**${arrivalDelay} minutes later** than originally planned).`;
+      explanation += ` You'll arrive at **${updatedArrivalStr}** (originally **${originalArrivalStr}**)`;
+      
+      // Show both delays if they differ significantly
+      if (departureDelay !== null && Math.abs(arrivalDelay - departureDelay) > 2) {
+        explanation += `. Departure is **${departureDelay} min** late, but arrival is **${arrivalDelay} min** late due to transfer wait.`;
+      } else {
+        explanation += ` — **${arrivalDelay} minutes later** than planned.`;
+      }
     } else if (arrivalDelay === 0) {
-      explanation += ` You'll still arrive at your original time: **${formatTime(updatedArrival)}**.`;
+      explanation += ` You'll still arrive at your original time: **${updatedArrivalStr}**.`;
     } else {
-      explanation += ` Surprisingly, you'll arrive at **${formatTime(updatedArrival)}** (**${Math.abs(arrivalDelay)} minutes earlier** than originally planned).`;
+      explanation += ` Surprisingly, you'll arrive at **${updatedArrivalStr}** (**${Math.abs(arrivalDelay)} minutes earlier** than the original **${originalArrivalStr}**).`;
     }
+  } else if (updatedArrival && !originalArrival) {
+    // We have updated arrival but no original to compare
+    explanation += ` You'll arrive at **${formatTime(updatedArrival)}**.`;
   }
   
   const card = {
@@ -358,7 +408,8 @@ function handleMissedTrain(commute, now, deps) {
     nextDepartAt: formatTime(nextTrain.when),
     headsign: nextTrain.headsign || null,
     operator: serviceInfo?.operatorName || null,
-    delayMin: plannedDeparture ? Math.round((nextTrain.when - plannedDeparture) / 60000) : null,
+    departureDelay: departureDelay,
+    originalArrival: originalArrival ? formatTime(originalArrival) : null,
     updatedArrival: updatedArrival ? formatTime(updatedArrival) : null,
     arrivalDelay: arrivalDelay,
     dataSource: getDataSourceLabel(commute, deps)

@@ -101,10 +101,29 @@ const mockCommuteMultiLeg = {
   ]
 };
 
+// Mock commutePlan
+function mockCommutePlan(commute, now) {
+  return {
+    feasible: true,
+    board: new Date('2026-12-01T08:00:00') // Mock planned departure
+  };
+}
+
+// Mock selectLegDepartures
+function mockSelectLegDepartures(commute, legIndex, now) {
+  return {
+    deps: mockScheduleService.upcomingDepartures(commute.legs[legIndex].serviceId, now, {}),
+    transfer: null,
+    plan: null
+  };
+}
+
 const mockDeps = {
   calculateJourneyMetrics: mockCalculateJourneyMetrics,
   legStatus: mockLegStatus,
-  ScheduleService: mockScheduleService
+  ScheduleService: mockScheduleService,
+  commutePlan: mockCommutePlan,
+  selectLegDepartures: mockSelectLegDepartures
 };
 
 // ===========================================================================
@@ -189,19 +208,29 @@ console.log('\\nTransfer Feasibility - Single Leg:');
   check('No card for single leg', !response.card);
 }
 
-console.log('\\nMissed Train Responses:');
+console.log("\nMissed Train Responses (Multi-Leg Ambiguous):");
 {
-  const parsed = { intent: 'missed_train' };
+  const parsed = { intent: "missed_train" };
   const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
   
-  check('Returns text response', !!response.text);
-  check('Includes departure time', response.text.includes('8:10 AM') || response.text.includes('8:00 AM'));
-  check('Returns missed-train card', response.card && response.card.type === 'missed-train');
-  check('Card has station', !!response.card.station);
-  check('Card has nextDepartAt', !!response.card.nextDepartAt);
-  check('Provides suggestions', response.suggestions && response.suggestions.length > 0);
+  check("Returns text response", !!response.text);
+  check("Asks which train was missed", response.text.toLowerCase().includes("which train"));
+  check("No card for ambiguous question", !response.card);
+  check("Provides clarification suggestions", response.suggestions && response.suggestions.length > 0);
 }
 
+console.log("\nMissed Train Responses (Single-Leg):");
+{
+  const parsed = { intent: "missed_train" };
+  const response = generateResponse(parsed, mockCommuteSingleLeg, new Date(), mockDeps);
+  
+  check("Returns text response (single-leg)", !!response.text);
+  check("Shows missed train info (single-leg)", response.text.toLowerCase().includes("missed"));
+  check("Returns missed-train card (single-leg)", response.card && response.card.type === "missed-train");
+  check("Card has station (single-leg)", !!response.card.station);
+  check("Card has nextDepartAt (single-leg)", !!response.card.nextDepartAt);
+  check("Provides suggestions (single-leg)", response.suggestions && response.suggestions.length > 0);
+}
 console.log('\\nArrival Time Responses:');
 {
   const parsed = { intent: 'arrival_time' };

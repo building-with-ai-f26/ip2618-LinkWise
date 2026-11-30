@@ -2265,14 +2265,22 @@ function renderCard(card) {
         <span class="copilot-card-label">Toward</span>
         <span class="copilot-card-value">${card.headsign}</span>
       </div>` : ''}
-      ${card.delayMin !== null && card.delayMin !== undefined ? `
+      ${card.departureDelay !== null && card.departureDelay !== undefined ? `
       <div class="copilot-card-row">
-        <span class="copilot-card-label">Delay</span>
-        <span class="copilot-card-value">${card.delayMin} min</span>
+        <span class="copilot-card-label">Departure delay</span>
+        <span class="copilot-card-value">${card.departureDelay} min</span>
       </div>` : ''}
-      ${card.updatedArrival ? `
+      ${card.originalArrival && card.updatedArrival ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Original arrival</span>
+        <span class="copilot-card-value">${card.originalArrival}</span>
+      </div>
       <div class="copilot-card-row">
         <span class="copilot-card-label">Updated arrival</span>
+        <span class="copilot-card-value">${card.updatedArrival}</span>
+      </div>` : card.updatedArrival ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Arrival</span>
         <span class="copilot-card-value">${card.updatedArrival}</span>
       </div>` : ''}
       ${card.arrivalDelay !== null && card.arrivalDelay !== undefined && card.arrivalDelay !== 0 ? `
