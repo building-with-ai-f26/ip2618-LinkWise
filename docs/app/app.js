@@ -2100,7 +2100,9 @@ function initCopilot() {
     const response = generateResponse(parsed, commute, now, {
       calculateJourneyMetrics,
       legStatus,
-      ScheduleService
+      ScheduleService,
+      commutePlan,
+      selectLegDepartures
     });
 
     // Add assistant response
@@ -2233,6 +2235,50 @@ function renderCard(card) {
       <div class="copilot-card-row">
         <span class="copilot-card-label">Total time</span>
         <span class="copilot-card-value">${card.totalMin} min</span>
+      </div>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+    `;
+  } else if (card.type === 'missed-train') {
+    cardEl.innerHTML = `
+      ${card.operator ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Operator</span>
+        <span class="copilot-card-value">${card.operator}</span>
+      </div>` : ''}
+      ${card.station ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">From</span>
+        <span class="copilot-card-value">${card.station}</span>
+      </div>` : ''}
+      ${card.missedTime ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Missed</span>
+        <span class="copilot-card-value">${card.missedTime}</span>
+      </div>` : ''}
+      ${card.nextDepartAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Next departure</span>
+        <span class="copilot-card-value">${card.nextDepartAt}</span>
+      </div>` : ''}
+      ${card.headsign ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Toward</span>
+        <span class="copilot-card-value">${card.headsign}</span>
+      </div>` : ''}
+      ${card.delayMin !== null && card.delayMin !== undefined ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Delay</span>
+        <span class="copilot-card-value">${card.delayMin} min</span>
+      </div>` : ''}
+      ${card.updatedArrival ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Updated arrival</span>
+        <span class="copilot-card-value">${card.updatedArrival}</span>
+      </div>` : ''}
+      ${card.arrivalDelay !== null && card.arrivalDelay !== undefined && card.arrivalDelay !== 0 ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Arrival delay</span>
+        <span class="copilot-card-value">${Math.abs(card.arrivalDelay)} min ${card.arrivalDelay > 0 ? 'later' : 'earlier'}</span>
       </div>` : ''}
       ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
     `;

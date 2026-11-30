@@ -228,7 +228,7 @@ function handleTransferFeasibility(commute, now, deps) {
  * Handle missed train questions
  */
 function handleMissedTrain(commute, now, deps) {
-  const { ScheduleService } = deps;
+  const { ScheduleService, commutePlan, selectLegDepartures } = deps;
   
   if (!commute || !commute.legs || !commute.legs[0]) {
     return {
@@ -238,44 +238,129 @@ function handleMissedTrain(commute, now, deps) {
     };
   }
   
-  const firstLeg = commute.legs[0];
-  const serviceId = firstLeg.serviceId;
+  // For multi-leg commutes, ask which leg was missed
+  // (In this MVP, we'll assume leg 0 was missed for simplicity)
+  // Future: parse "light rail" vs "PATH" or add follow-up questions
   
-  // Get next departures
-  const departures = ScheduleService.upcomingDepartures(serviceId, now, { lookaheadDays: 1 });
+  const legIndex = 0; // Assume first leg for now
+  const leg = commute.legs[legIndex];
+  const serviceId = leg.serviceId;
+  
+  // Get the PLANNED departure for this commute (not current time)
+  let plannedDeparture;
+  if (legIndex === 0 && commutePlan) {
+    const plan = commutePlan(commute, now);
+    if (plan && plan.feasible && plan.board) {
+      plannedDeparture = plan.board;
+    }
+  }
+  
+  // If we don't have a planned departure, use current time as fallback
+  const searchAfter = plannedDeparture || now;
+  
+  // Get next departures AFTER the planned/missed departure
+  const departures = ScheduleService.upcomingDepartures(serviceId, searchAfter, { lookaheadDays: 2 });
   
   if (!departures || departures.length === 0) {
     return {
-      text: "I can't find upcoming departures right now. The schedule might be unavailable.",
+      text: "I can't find upcoming departures for this route. The schedule might be unavailable.",
       card: null,
       suggestions: ["Help"]
     };
   }
   
-  // Get the next train (skip the one they just missed)
-  const nextTrain = departures[1] || departures[0]; // Second train if available, otherwise first
+  // Find the FIRST departure strictly AFTER the planned departure
+  // (departures[0] might be the planned departure itself if searchAfter is exact)
+  let nextTrain = null;
+  for (const dep of departures) {
+    if (plannedDeparture && dep.when.getTime() === plannedDeparture.getTime()) {
+      continue; // Skip the exact planned departure (the one that was missed)
+    }
+    nextTrain = dep;
+    break;
+  }
   
   if (!nextTrain) {
     return {
-      text: "I don't see another departure in the near future. Check back or try a different route.",
+      text: "I don't see another departure for this route in the schedule.",
       card: null,
       suggestions: []
     };
   }
   
-  const minUntil = Math.round((nextTrain.when - now) / 60000);
   const serviceInfo = ScheduleService.describeService(serviceId);
   
-  const explanation = minUntil > 0
-    ? `The next ${serviceInfo?.operatorName || 'train'} departs in **${minUntil} minutes** at **${formatTime(nextTrain.when)}**${nextTrain.headsign ? ` toward ${nextTrain.headsign}` : ''}.`
-    : `The next ${serviceInfo?.operatorName || 'train'} departs at **${formatTime(nextTrain.when)}**${nextTrain.headsign ? ` toward ${nextTrain.headsign}` : ''}.`;
+  // Build explanation
+  let explanation;
+  if (plannedDeparture) {
+    const missedTime = formatTime(plannedDeparture);
+    const nextTime = formatTime(nextTrain.when);
+    const delayMin = Math.round((nextTrain.when - plannedDeparture) / 60000);
+    
+    explanation = `You missed the **${missedTime}** ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}**. The next departure is at **${nextTime}**`;
+    if (nextTrain.headsign) {
+      explanation += ` toward ${nextTrain.headsign}`;
+    }
+    explanation += ` (**${delayMin} minutes later** than planned).`;
+  } else {
+    // Fallback if we couldn't get planned departure
+    const minUntil = Math.round((nextTrain.when - now) / 60000);
+    explanation = minUntil > 0
+      ? `The next ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}** departs in **${minUntil} minutes** at **${formatTime(nextTrain.when)}**`
+      : `The next ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}** departs at **${formatTime(nextTrain.when)}**`;
+    
+    if (nextTrain.headsign) {
+      explanation += ` toward ${nextTrain.headsign}`;
+    }
+    explanation += '.';
+  }
+  
+  // Try to recompute downstream journey if multi-leg
+  let updatedArrival = null;
+  let arrivalDelay = null;
+  
+  if (commute.legs.length > 1 && nextTrain.arr && selectLegDepartures) {
+    // Get original metrics for comparison
+    const { calculateJourneyMetrics } = deps;
+    const originalMetrics = calculateJourneyMetrics ? calculateJourneyMetrics(commute, 0, now) : null;
+    
+    // Find connecting departure after the new arrival at transfer
+    const transferArrival = nextTrain.arr;
+    const secondLeg = commute.legs[1];
+    const connectingDeps = ScheduleService.upcomingDepartures(secondLeg.serviceId, transferArrival, { lookaheadDays: 1 });
+    
+    if (connectingDeps && connectingDeps.length > 0) {
+      const connecting = connectingDeps[0];
+      if (connecting.arr) {
+        updatedArrival = connecting.arr;
+        
+        if (originalMetrics && originalMetrics.finalArr) {
+          arrivalDelay = Math.round((updatedArrival - originalMetrics.finalArr) / 60000);
+        }
+      }
+    }
+  }
+  
+  if (updatedArrival && arrivalDelay !== null) {
+    if (arrivalDelay > 0) {
+      explanation += ` You'll arrive at **${formatTime(updatedArrival)}** (**${arrivalDelay} minutes later** than originally planned).`;
+    } else if (arrivalDelay === 0) {
+      explanation += ` You'll still arrive at your original time: **${formatTime(updatedArrival)}**.`;
+    } else {
+      explanation += ` Surprisingly, you'll arrive at **${formatTime(updatedArrival)}** (**${Math.abs(arrivalDelay)} minutes earlier** than originally planned).`;
+    }
+  }
   
   const card = {
-    type: 'departure',
-    station: serviceInfo?.originName || firstLeg.station,
-    departAt: formatTime(nextTrain.when),
+    type: 'missed-train',
+    missedTime: plannedDeparture ? formatTime(plannedDeparture) : null,
+    station: serviceInfo?.originName || leg.station,
+    nextDepartAt: formatTime(nextTrain.when),
     headsign: nextTrain.headsign || null,
     operator: serviceInfo?.operatorName || null,
+    delayMin: plannedDeparture ? Math.round((nextTrain.when - plannedDeparture) / 60000) : null,
+    updatedArrival: updatedArrival ? formatTime(updatedArrival) : null,
+    arrivalDelay: arrivalDelay,
     dataSource: getDataSourceLabel(commute, deps)
   };
   

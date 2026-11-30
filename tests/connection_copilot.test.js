@@ -196,9 +196,9 @@ console.log('\\nMissed Train Responses:');
   
   check('Returns text response', !!response.text);
   check('Includes departure time', response.text.includes('8:10 AM') || response.text.includes('8:00 AM'));
-  check('Returns departure card', response.card && response.card.type === 'departure');
+  check('Returns missed-train card', response.card && response.card.type === 'missed-train');
   check('Card has station', !!response.card.station);
-  check('Card has departAt', !!response.card.departAt);
+  check('Card has nextDepartAt', !!response.card.nextDepartAt);
   check('Provides suggestions', response.suggestions && response.suggestions.length > 0);
 }
 
