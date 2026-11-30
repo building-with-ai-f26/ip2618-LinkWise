@@ -1106,6 +1106,106 @@ function modeLabel(c) {
   return 'Next available';
 }
 
+// Build 4 redesign: Calculate journey metrics for all commute modes.
+// Returns comprehensive journey information when data is available, or null if
+// metrics cannot be safely calculated (shows honest UNAVAILABLE state instead
+// of inventing data).
+function calculateJourneyMetrics(c, activeLegIndex, now) {
+  if (!c || !c.legs || !c.legs.length || activeLegIndex !== 0) {
+    // Can only calculate full journey metrics from leg 1
+    return null;
+  }
+
+  const mode = commuteMode(c);
+  const sel = selectLegDepartures(c, 0, now);
+  const firstDep = sel.deps && sel.deps[0];
+  if (!firstDep) return null;
+
+  // For arrive_by mode, use the existing comprehensive journey breakdown
+  if (mode === 'arrive_by' && sel.plan && sel.plan.feasible) {
+    const bd = journeyBreakdown(c, sel.plan, c.walk);
+    if (bd) {
+      return {
+        mode: 'arrive_by',
+        firstDep: bd.departure,
+        finalArr: bd.destArrive,
+        totalMin: bd.totalMin,
+        transitMin: bd.transitMin,
+        legs: bd.legs,
+        transfers: bd.transfers,
+        breakdown: bd,
+        hasFullData: true
+      };
+    }
+  }
+
+  // For fixed/next_available multi-leg journeys, calculate if we have the data
+  if (c.legs.length >= 2) {
+    const leg0Info = ScheduleService.describeService(c.legs[0].serviceId);
+    const leg1Info = ScheduleService.describeService(c.legs[1].serviceId);
+    
+    // Get second leg departure options
+    const sel1 = selectLegDepartures(c, 1, now);
+    const secondDep = sel1.deps && sel1.deps[0];
+    
+    if (firstDep.arr && secondDep && secondDep.when) {
+      // We have both legs' timing - calculate full journey
+      const transferMin = Math.round((secondDep.when - firstDep.arr) / 60000);
+      
+      // Final arrival: use second leg's arrival if available, otherwise use departure as approximation
+      const finalArr = secondDep.arr || secondDep.when;
+      const totalMin = Math.round((finalArr - firstDep.when) / 60000);
+      
+      // Transfer comfort assessment
+      const comfortable = transferMin >= RECOMMENDED_COMFORT_MIN;
+      const tight = transferMin < RECOMMENDED_COMFORT_MIN && transferMin >= MIN_TRANSFER_BUFFER_MIN;
+      
+      return {
+        mode: mode,
+        firstDep: firstDep.when,
+        firstArr: firstDep.arr,
+        transferStation: leg0Info?.destinationName || 'transfer point',
+        secondDep: secondDep.when,
+        secondArr: secondDep.arr,
+        finalArr: finalArr,
+        totalMin: totalMin,
+        transferMin: transferMin,
+        comfortable: comfortable,
+        tight: tight,
+        hasFullData: !!(secondDep.arr), // true if we have actual final arrival, not approximation
+        leg0Info: leg0Info,
+        leg1Info: leg1Info
+      };
+    } else if (firstDep.when && firstDep.arr) {
+      // We have first leg timing but not second leg - partial data
+      return {
+        mode: mode,
+        firstDep: firstDep.when,
+        firstArr: firstDep.arr,
+        transferStation: leg0Info?.destinationName || 'transfer point',
+        secondDep: null,
+        finalArr: null,
+        totalMin: null,
+        transferMin: null,
+        hasFullData: false,
+        leg0Info: leg0Info,
+        leg1Info: leg1Info
+      };
+    }
+  }
+
+  // Single-leg journey or insufficient data
+  return {
+    mode: mode,
+    firstDep: firstDep.when,
+    firstArr: firstDep.arr,
+    finalArr: firstDep.arr || firstDep.when,
+    totalMin: firstDep.arr ? Math.round((firstDep.arr - firstDep.when) / 60000) : null,
+    hasFullData: !!firstDep.arr,
+    singleLeg: true
+  };
+}
+
 // The dashboard is now a compact top bar: one featured journey + menus. The
 // featured journey itself is shown by the countdown below.
 function renderDashboard() {
@@ -1403,51 +1503,91 @@ function renderCountdown() {
     return `<span class="leg-pill ${i === activeLegIndex ? 'on' : ''}">${i + 1}. ${li ? esc(li.operatorShort) : '?'}</span>`;
   }).join('');
 
-  // Journey framing (leg 1): a "Next commute" line + a prominent at-a-glance
-  // arrive-by summary + the full timeline. Summary = glance; panel = detail
-  // (collapsed). Nothing is duplicated across the two.
+  // Build 4 redesign: Journey summary for all modes using calculateJourneyMetrics
   const destLabel = c.destinationLabel || (ScheduleService.describeService(c.legs[c.legs.length - 1].serviceId) || {}).destinationName || 'destination';
   const mapHtml = c.legs.length >= 2 ? journeyMapSvg(c, activeLegIndex, legBoarded) : '';
-  let nextCommuteLine = '', summaryHtml = '', journeyPanel = '';
-  if (activeLegIndex === 0 && plan && plan.feasible) {
-    if (!plan.isToday) {
-      nextCommuteLine = `<div class="cd-next">Next commute: <strong>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][plan.date.getDay()]} at ${fmtClock(plan.board)}</strong></div>`;
-    }
-    if (plan.mode === 'arrive_by') {
-      const bd = journeyBreakdown(c, plan, plan.walk);
-      if (bd) {
-        const early = bd.arriveEarlyMin >= 0 ? `${bd.arriveEarlyMin} min early` : `${Math.abs(bd.arriveEarlyMin)} min late`;
-        summaryHtml = `
-          <div class="jsum">
-            <div class="jsum-i"><div class="jsum-k">Depart</div><div class="jsum-v">${fmtClock(bd.departure)}</div></div>
-            <div class="jsum-i jsum-hero"><div class="jsum-k">Total → ${esc(destLabel)}</div><div class="jsum-v">${bd.totalMin}<span class="jsum-u">min</span></div></div>
-            <div class="jsum-i"><div class="jsum-k">Arrive ${esc(destLabel)}</div><div class="jsum-v">${fmtClock(bd.destArrive)}</div></div>
-            <div class="jsum-i"><div class="jsum-k">Class ${fmtClock(bd.targetDate)}</div><div class="jsum-v jsum-early">${early}</div></div>
-          </div>`;
-        journeyPanel = journeyPanelHtml(bd, destLabel, isDemo ? 'demo' : 'scheduled');
-      }
-    } else if (c.legs.length >= 2) {
-      // Build 4 Fix: Simplified journey summary for fixed/next_available multi-leg commutes
-      const leg1Dep = primary?.when;
-      const leg1Arr = primary?.arr;
-      const transferStation = info?.destinationName || 'transfer';
+  let routeLine = '', summaryHtml = '', connectionHtml = '', journeyPanel = '';
+  
+  if (activeLegIndex === 0) {
+    // Calculate comprehensive journey metrics
+    const metrics = calculateJourneyMetrics(c, 0, now);
+    
+    // Route and date header
+    const route = commuteRouteLabel(c);
+    const dayLabel = plan && !plan.isToday ? ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][plan.date.getDay()] : 'Today';
+    routeLine = `<div class="cd-route-line">${dayLabel} · ${route}</div>`;
+    
+    // Journey summary section
+    if (metrics && metrics.hasFullData) {
+      // Complete journey data available
+      const transferCount = c.legs.length - 1;
+      const transferText = transferCount === 1 ? '1 transfer' : `${transferCount} transfers`;
       
-      if (leg1Dep) {
-        const tiles = [];
+      summaryHtml = `
+        <div class="journey-summary">
+          <div class="js-row">
+            <span class="js-label">Next departure</span>
+            <span class="js-value">${dayLabel !== 'Today' ? dayLabel + ', ' : ''}${fmtClock(metrics.firstDep)}</span>
+          </div>
+          ${metrics.finalArr ? `<div class="js-row">
+            <span class="js-label">Final arrival</span>
+            <span class="js-value">${fmtClock(metrics.finalArr)}</span>
+          </div>` : ''}
+          ${metrics.totalMin ? `<div class="js-row">
+            <span class="js-label">Total duration</span>
+            <span class="js-value">${metrics.totalMin} min</span>
+          </div>` : ''}
+          <div class="js-row">
+            <span class="js-label">Connections</span>
+            <span class="js-value">${transferText}${metrics.transferStation ? ' at ' + esc(metrics.transferStation) : ''}</span>
+          </div>
+        </div>`;
+      
+      // Connection details (make transfers the centerpiece)
+      if (c.legs.length >= 2 && metrics.transferStation && metrics.secondDep) {
+        const statusClass = metrics.comfortable ? 'comfortable' : (metrics.tight ? 'tight' : 'unknown');
+        const statusText = metrics.comfortable ? 'Comfortable connection' : (metrics.tight ? 'Tight connection' : 'Connection');
         
-        // Always show first leg departure
-        tiles.push(`<div class="jsum-i"><div class="jsum-k">Depart Leg 1</div><div class="jsum-v">${fmtClock(leg1Dep)}</div></div>`);
-        
-        // Show transfer arrival if available
-        if (leg1Arr) {
-          tiles.push(`<div class="jsum-i"><div class="jsum-k">Transfer at</div><div class="jsum-v">${fmtClock(leg1Arr)}</div></div>`);
-        }
-        
-        // Hero tile: Multi-leg journey indicator
-        tiles.push(`<div class="jsum-i jsum-hero"><div class="jsum-k">Journey</div><div class="jsum-v">Leg 1 of ${c.legs.length}</div></div>`);
-        
-        summaryHtml = `<div class="jsum jsum-simple">${tiles.join('')}</div>`;
+        connectionHtml = `
+          <div class="connection-detail ${statusClass}">
+            <div class="conn-header">Your connection</div>
+            <div class="conn-row">
+              <span class="conn-label">Arrive at ${esc(metrics.transferStation)}</span>
+              <span class="conn-value">${fmtClock(metrics.firstArr)}</span>
+            </div>
+            <div class="conn-row">
+              <span class="conn-label">Connecting ${metrics.leg1Info ? esc(metrics.leg1Info.operatorShort) : 'train'} departs</span>
+              <span class="conn-value">${fmtClock(metrics.secondDep)}</span>
+            </div>
+            <div class="conn-row">
+              <span class="conn-label">Time to transfer</span>
+              <span class="conn-value">${metrics.transferMin} minutes</span>
+            </div>
+            <div class="conn-status">${statusText} (minimum ${MIN_TRANSFER_BUFFER_MIN} min required)</div>
+          </div>`;
       }
+      
+      // Journey panel for arrive_by mode
+      if (metrics.mode === 'arrive_by' && metrics.breakdown) {
+        journeyPanel = journeyPanelHtml(metrics.breakdown, destLabel, isDemo ? 'demo' : 'scheduled');
+      }
+    } else if (metrics && metrics.firstDep) {
+      // Partial data - show what we have
+      summaryHtml = `
+        <div class="journey-summary">
+          <div class="js-row">
+            <span class="js-label">Next departure</span>
+            <span class="js-value">${dayLabel !== 'Today' ? dayLabel + ', ' : ''}${fmtClock(metrics.firstDep)}</span>
+          </div>
+          ${metrics.firstArr ? `<div class="js-row">
+            <span class="js-label">Arrives at ${metrics.transferStation || 'transfer'}</span>
+            <span class="js-value">${fmtClock(metrics.firstArr)}</span>
+          </div>` : ''}
+          <div class="js-row">
+            <span class="js-label">Full journey timing</span>
+            <span class="js-value unavail">Not available</span>
+          </div>
+        </div>`;
     }
   }
 
@@ -1479,19 +1619,29 @@ function renderCountdown() {
     : '';
   const nextDepRow = following ? `<div class="cd-row"><span class="cd-k">Next departure on this line</span><span class="cd-v">${fmtClock(following.when)}</span></div>` : '';
 
+  // Build 4 redesign: New card structure prioritizing journey context
   box.innerHTML = `
     <div class="cd-card state-${state}">
-      <div class="cd-leg">Leg ${activeLegIndex + 1} of ${c.legs.length} · ${esc(c.name)} ${statusPill}</div>
+      ${routeLine}
+      <div class="cd-meta">
+        <span class="cd-meta-item">${esc(c.name)}</span>
+        <span class="cd-meta-sep">·</span>
+        <span class="cd-meta-item">Leg ${activeLegIndex + 1} of ${c.legs.length}</span>
+        <span class="cd-meta-sep">·</span>
+        ${statusPill}
+      </div>
       <div class="cd-op" style="--op:${info.operatorColor}">
         <span class="cd-op-dot"></span>${esc(info.operatorName)}${info.line ? ' · ' + esc(info.line) : ''}
       </div>
-      ${nextCommuteLine}
       ${summaryHtml}
-      <div class="cd-headline">${headline}</div>
-      <div class="cd-timer${fmtCountdown(msAway).length >= 7 ? ' long' : ''}" id="cdTimer" aria-live="polite">${fmtCountdown(msAway)}</div>
-      <div class="cd-sub">boards <strong>${fmtClock(primary.when)}</strong>${curArr}</div>
-      ${freshness}
+      ${connectionHtml}
       ${mapHtml}
+      <div class="cd-secondary-timing">
+        <div class="cd-headline" style="display:none;">${headline}</div>
+        <div class="cd-timer-small" id="cdTimer" aria-live="polite">${fmtCountdown(msAway)}</div>
+        ${curArr ? `<div class="cd-arr-info">Arrives ${fmtClock(primary.arr)}</div>` : ''}
+      </div>
+      ${freshness ? `<div class="cd-freshness">${freshness}</div>` : ''}
 
       <details class="cd-more">
         <summary>Trip timeline &amp; details</summary>
