@@ -296,6 +296,45 @@ console.log('\nAcceptance 8: Data-source label reflects the ACTUAL leg discussed
   check('dataSource is present and honest for the PATH leg specifically', resp.card && resp.card.dataSource === 'DEMO');
 }
 
+// ===========================================================================
+// ACCEPTANCE TEST 9 (added for the confirmed correction-flow bug)
+// Full two-step correction flow against the REAL app code + REAL schedule
+// data: "I missed my train" -> PATH inferred (the evening commute's first
+// leg) -> "Actually, I missed my Hudson-Bergen Light Rail" -> the HBLR leg
+// (second leg) is correctly resolved. This is the exact flow from the
+// confirmed browser bug report (Evening Home, PATH then corrected to
+// Hudson-Bergen Light Rail), which previously failed at intent
+// classification and fell back to the generic "I'm not sure how to help
+// with that" response.
+// ===========================================================================
+console.log('\nAcceptance 9: Full correction flow (PATH inferred -> corrected to HBLR)');
+{
+  const now = new Date('2026-12-07T17:15:00'); // Monday evening
+  sandbox.__setCommutes([eveningCommute]);
+  sandbox.__setActiveLegIndex(0);
+  sandbox.__setLegBoarded([]);
+  const deps = makeDeps({ getSavedCommutes: () => [eveningCommute], activeCommuteId: 'cmt_fictional_evening', activeLegIndex: 0, legBoarded: [] });
+  
+  // Step 1: "I missed my train" -> should infer the first leg (PATH).
+  const parsed1 = parseIntent('I missed my train');
+  const resp1 = generateResponse(parsed1, eveningCommute, now, deps);
+  check('Step 1 intent recognized as missed_train', parsed1.intent === 'missed_train');
+  check('Step 1 infers the PATH leg (evening commute\'s first leg)', resp1.card && resp1.card.operator === 'PATH');
+  
+  // Step 2: the rider corrects using the EXACT phrasing from the confirmed
+  // bug report. Uses the suggestion text the app itself would have offered
+  // (same code path as a typed correction -- app.js re-sends suggestion
+  // text through the identical sendMessage()/parseIntent() path).
+  const correctionText = (resp1.suggestions || []).find(s => /hudson-bergen|light rail/i.test(s)) || 'Actually, I missed my Hudson-Bergen Light Rail';
+  const parsed2 = parseIntent(correctionText);
+  check('Step 2 intent recognized as missed_train (was "unknown" before the fix)', parsed2.intent === 'missed_train');
+  
+  const resp2 = generateResponse(parsed2, eveningCommute, now, deps);
+  check('Step 2 does NOT fall back to the generic unknown-intent response', !resp2.text.includes("I'm not sure how to help with that"));
+  check('Step 2 resolves to the Hudson-Bergen Light Rail leg', resp2.card && resp2.card.operator === 'Hudson-Bergen Light Rail');
+  check('Step 2 returns a real missed-train card', resp2.card && resp2.card.type === 'missed-train');
+}
+
 console.log('\n============================================================');
 console.log(`Total: ${testsPassed + testsFailed} tests | ${testsPassed} passed | ${testsFailed} failed`);
 console.log('============================================================\n');

@@ -281,10 +281,18 @@ const INTENT_PATTERNS = {
     /transfer (possible|feasible|doable|tight)/i
   ],
   
-  // Missed train
+  // Missed train. Note: (my|the) is followed by an optional run of
+  // descriptive words ([\w\s-]*) before the service keyword, so "I missed
+  // my Hudson-Bergen Light Rail" matches the same way "I missed my light
+  // rail" does -- the existing matchExplicitLegFromText()/OPERATOR_ALIASES
+  // already recognize "hudson-bergen"/"hudson bergen" as HBLR once the
+  // intent itself is correctly classified; this was the only broken stage.
   missed_train: [
-    /i (missed|miss) (my|the) (train|light rail|path|hblr)/i,
-    /(missed|miss) (my|the) (train|light rail|path|hblr)/i,
+    /i (missed|miss) (my|the) [\w\s-]*(train|light rail|path|hblr)/i,
+    /(missed|miss) (my|the) [\w\s-]*(train|light rail|path|hblr)/i,
+    // Correction phrasing that doesn't use "missed/miss" at all, e.g.
+    // "No, I meant the light rail".
+    /i meant (the |my )?[\w\s-]*(train|light rail|path|hblr)/i,
     /what('s| is) (the )?next (train|light rail)/i,
     /when('s| is) (the )?next (train|departure)/i,
     /alternative/i

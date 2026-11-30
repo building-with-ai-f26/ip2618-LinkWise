@@ -447,6 +447,53 @@ console.log('\nNo Fabricated Trains When Schedule Is Empty:');
   check('Explains the absence honestly', r.text.toLowerCase().includes("can't find"));
 }
 
+console.log('\nCorrection Phrasing Regression (exact reported user message):');
+{
+  // Uses the ACTUAL persisted commute schema (recurringDays as day-number
+  // array, legs as {serviceId, preferredTime} only -- no 'station' field)
+  // and the EXACT user message from the confirmed browser bug report.
+  const eveningHomeCommute = {
+    id: 'cmt_evening_home',
+    name: 'Evening Home',
+    recurringDays: [1, 2, 3, 4, 5],
+    legs: [
+      { serviceId: 'scheduled_path', preferredTime: 'next' },
+      { serviceId: 'demo_hblr_reverse', preferredTime: 'next' }
+    ]
+  };
+  const hblrDeps = Object.assign({}, mockDeps, {
+    ScheduleService: Object.assign({}, mockScheduleService, {
+      describeService: function(sid) {
+        if (sid === 'demo_hblr_reverse') return { operatorName: 'Hudson-Bergen Light Rail', originName: 'Hoboken', destinationName: 'Port Imperial' };
+        return mockScheduleService.describeService(sid);
+      },
+      upcomingDepartures: function(sid, bt) {
+        if (sid === 'demo_hblr_reverse') {
+          return [{ when: new Date('2026-12-07T17:30:00'), arr: new Date('2026-12-07T17:42:00'), headsign: 'Port Imperial' }];
+        }
+        return mockScheduleService.upcomingDepartures(sid, bt);
+      }
+    })
+  });
+  
+  const parsed = parseIntent('Actually, I missed my Hudson-Bergen Light Rail');
+  check('Intent is recognized as missed_train (was "unknown")', parsed.intent === 'missed_train');
+  
+  const r = generateResponse(parsed, eveningHomeCommute, new Date('2026-12-07T17:15:00'), hblrDeps);
+  check('Does NOT fall back to the generic unknown-intent response', !r.text.includes("I'm not sure how to help with that"));
+  check('Resolves to the Hudson-Bergen Light Rail leg', r.card && r.card.operator === 'Hudson-Bergen Light Rail');
+  check('Returns a missed-train card, not a non-answer', r.card && r.card.type === 'missed-train');
+}
+
+console.log('\nAdditional Correction Phrasings (aliases and non-"missed" wording):');
+{
+  check('"Hudson Bergen Light Rail" (no hyphen) recognized', parseIntent('I missed my Hudson Bergen Light Rail').intent === 'missed_train');
+  check('"No, I meant the light rail" recognized (no "missed"/"miss" at all)', parseIntent('No, I meant the light rail').intent === 'missed_train');
+  check('"I missed my HBLR instead" recognized', parseIntent('I missed my HBLR instead').intent === 'missed_train');
+  check('Plain "I missed my PATH" still works (no regression)', parseIntent('Actually, I missed my PATH').intent === 'missed_train');
+  check('Unrelated "help" still classified correctly (no regression)', parseIntent('help').intent === 'help');
+}
+
 // ===========================================================================
 // SUMMARY
 // ===========================================================================
