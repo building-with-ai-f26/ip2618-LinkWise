@@ -297,4 +297,5 @@ if (fail > 0) {
   process.exit(1);
 } else {
   console.log('\n✅ ALL TESTS PASSED');
+  process.exit(0);
 }
