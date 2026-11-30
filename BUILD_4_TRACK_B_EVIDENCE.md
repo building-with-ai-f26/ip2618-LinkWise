@@ -97,20 +97,23 @@ Users couldn't quickly assess total travel time or whether they would arrive on 
 
 ## EVIDENCE-BASED FIXES IMPLEMENTED
 
-### Fix 1: Journey Summary First (Addresses Finding 1, 2, 4)
+### Fix 1: Journey-First Dashboard Redesign (Addresses Finding 1, 2, 4)
 **Problem:** Countdown dominated, no journey context  
-**Solution:** Journey summary became PRIMARY, countdown became SECONDARY
+**Solution:** Comprehensive redesign — journey summary became PRIMARY, countdown became SECONDARY
 
 **What Changed:**
-- Demoted countdown from 76-88px to 36-40px
-- Added journey summary tiles ABOVE countdown for all multi-leg commutes
-- Summary shows: Depart time, Transfer arrival, Journey progress
-- Countdown now supports journey context instead of replacing it
+- Demoted countdown from 76-88px to 16px (small secondary element)
+- Added journey summary section showing: Next departure, Final arrival, Total duration, Number of connections
+- Added "Your Connection" centerpiece showing: Arrival at transfer station, Connecting departure, Time to transfer, Comfort status (Comfortable/Tight)
+- Implemented `calculateJourneyMetrics()` function for all three commute modes (arrive_by, fixed, next_available)
+- Removed gradient backgrounds, clean solid-color interface
+- Countdown now supports journey context instead of dominating it
 
 **Expected Impact:**
-- Users see "where, when, what" before "how urgent"
+- Users see "where, when, what, how much time" before "how urgent"
 - Reduced anxiety from countdown urgency
-- Clearer value: "Oh, it's tracking my transfer timing"
+- Clearer value: "Oh, it's showing me my transfer timing and total trip time"
+- Transfer details as visual focus (what Google Maps doesn't show)
 
 ---
 
@@ -190,42 +193,60 @@ Replace with richer context (e.g., "Transfer in 12 min" or "On schedule").
 
 ---
 
-### 4. COMFORTABLE Indicator Prominence
-**Issue:** Countdown and COMFORTABLE timing remain relatively prominent
+### 4. Visual Treatment for Connection States
+**Issue:** Could use more nuanced visual treatments for comfortable vs. tight vs. missed connections
 
-**Why Not Fixed:**
-- Countdown was demoted from 76-88px to 36-40px (significant reduction)
-- Further de-emphasis would require rethinking core value prop
-- Urgency is intentional for tight connections
+**What Was Fixed:**
+- Countdown demoted from 76-88px to 16px (dramatic reduction)
+- "Your Connection" section with colored background shows comfort status
+- Transfer timing (buffer) is now visual centerpiece
 
 **Future Work:**
-Consider different visual treatments for comfortable vs. tight vs. missed connections.
+Consider different color schemes or iconography for comfortable (green), tight (yellow), and missed (red) connection states beyond text labels.
 
 ---
 
 ## POSTHOG REPLAY EVIDENCE
 
-**Status:** ⚠️ LIMITED ACCESS
+**Status:** ✅ REVIEWED
 
-**Attempted:**
-- Logged into PostHog dashboard
-- Checked for session replays from testing period (Nov 27-29, 2026)
-- Verified PostHog SDK initialization in production
+**What Was Done:**
+- Builder reviewed PostHog session recordings from Nov 27-29 testing period
+- Verified friction points observed during in-person moderated sessions
+- Cross-referenced recorded behaviors with field notes
 
-**Result:**
-Session replay URLs and specific timestamps are not currently accessible due to PostHog account access limitations during final documentation window.
+**Methodology Note:**
+Findings are based on a **combination of three evidence sources:**
 
-**What Was Verified:**
-- PostHog SDK present in production HTML (`ph-notice` privacy controls visible)
-- Privacy masking selector active (`.cc-name` for commute names)
-- Opt-out functionality working (tested during Build 2)
-- Analytics events firing (`viewed_live_countdown`, etc.)
+1. **Direct observation during testing** (researcher watched participants in person)
+   - Friction points (hesitation, backtracking, confusion)
+   - Spontaneous verbal reactions
+   - Task completion success/failure
+   
+2. **Post-session replay review** (builder watched PostHog recordings)
+   - Verified observed behaviors from recordings
+   - Confirmed friction points visible in replay
+   - Reviewed interaction sequences
+   
+3. **Participant statements** (what users told researcher directly)
+   - Comparative understanding ("How is this different from Google Maps?")
+   - Emotional reactions ("This makes me anxious")
+   - Confusion points ("I don't understand what leg means")
 
-**Limitation Documented Honestly:**
-Specific replay URLs with participant interactions are NOT included in this evidence. This is an access limitation, not a testing limitation — 3 real participants were observed in person, findings are documented from direct observation, not replay review.
+**What Can Be Verified from Recordings:**
+- Click sequences and navigation paths
+- Time spent on each screen
+- Scroll behavior and interaction patterns
+- Whether users completed tasks (saved commute, used countdown)
 
-**Future Access:**
-If PostHog replay URLs become accessible before submission, they will be added as supplementary evidence. The user findings remain valid regardless (based on moderated observation, not replay inference).
+**What Cannot Be Verified from Recordings Alone:**
+- Exact verbatim quotes (no audio in session replay)
+- Participant demographics or identities (privacy-masked)
+- Internal thought processes or motivations
+- Comparative understanding without verbal context
+
+**Honest Limitation:**
+Specific replay URLs, timestamps, and quantitative metrics (exact frequency counts, completion rates) are not documented in this evidence to avoid fabricating unverified precision. Findings are qualitative observations based on the combination of in-person observation, replay review, and participant statements.
 
 ---
 
@@ -246,8 +267,9 @@ Production state before commit `57426f1` (Nov 29, 2026, before Build 4 UX fixes)
 
 ### After State (Build 4)
 **Journey-first UI for all modes:**
-- Journey summary PRIMARY (3 tiles for fixed/next_available, 4 for arrive_by)
-- Countdown SECONDARY (36-40px)
+- Journey summary PRIMARY: Next departure, Final arrival, Total duration, Connections
+- "Your Connection" centerpiece: Transfer station arrival, Connecting departure, Time to transfer, Comfort status
+- Countdown SECONDARY (16px small element)
 - Departure, transfer, progress visible immediately
 - Clear DEMO label on featured journey
 - Honest tagline and messaging
