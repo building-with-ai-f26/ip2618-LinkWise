@@ -2040,6 +2040,219 @@ async function init() {
   // Close the My Commutes / Explore drawer by tapping the backdrop or Close.
   el('drawer').addEventListener('click', e => { if (e.target.id === 'drawer') closeDrawer(); });
   el('drawerCloseBtn').addEventListener('click', closeDrawer);
+
+  // Build 5: Initialize Connection Copilot chat interface
+  initCopilot();
+}
+
+// ===========================================================================
+//  Build 5: Connection Copilot Integration
+// ===========================================================================
+
+let copilotMessages = [];
+let copilotOpen = false;
+
+function initCopilot() {
+  const fab = document.getElementById('copilot-btn');
+  const panel = document.getElementById('copilot-panel');
+  const closeBtn = document.getElementById('copilot-close-btn');
+  const sendBtn = document.getElementById('copilot-send-btn');
+  const input = document.getElementById('copilot-input');
+  const messagesContainer = document.getElementById('copilot-messages');
+  const suggestionsContainer = document.getElementById('copilot-suggestions');
+
+  if (!fab || !panel || !closeBtn || !sendBtn || !input) {
+    console.warn('[Copilot] Missing UI elements, skipping initialization');
+    return;
+  }
+
+  // Toggle panel
+  fab.addEventListener('click', () => {
+    copilotOpen = !copilotOpen;
+    panel.style.display = copilotOpen ? 'flex' : 'none';
+    if (copilotOpen) {
+      input.focus();
+      showWelcomeMessage();
+      window.posthog && posthog.capture('opened_copilot');
+    }
+  });
+
+  closeBtn.addEventListener('click', () => {
+    copilotOpen = false;
+    panel.style.display = 'none';
+  });
+
+  // Send message
+  const sendMessage = () => {
+    const text = input.value.trim();
+    if (!text) return;
+
+    // Add user message
+    addMessage('user', text);
+    input.value = '';
+
+    // Get active commute
+    const commute = commutes.find(c => c.id === activeCommuteId);
+    const now = new Date();
+
+    // Parse intent and generate response
+    const parsed = parseIntent(text);
+    const response = generateResponse(parsed, commute, now, {
+      calculateJourneyMetrics,
+      legStatus,
+      ScheduleService
+    });
+
+    // Add assistant response
+    setTimeout(() => {
+      addMessage('assistant', response.text, response.card);
+      updateSuggestions(response.suggestions || []);
+    }, 300);
+
+    window.posthog && posthog.capture('copilot_message_sent', { intent: parsed.intent });
+  };
+
+  sendBtn.addEventListener('click', sendMessage);
+  input.addEventListener('keypress', e => {
+    if (e.key === 'Enter') sendMessage();
+  });
+
+  // Suggestion clicks
+  suggestionsContainer.addEventListener('click', e => {
+    if (e.target.classList.contains('copilot-suggestion')) {
+      input.value = e.target.textContent;
+      sendMessage();
+    }
+  });
+}
+
+function showWelcomeMessage() {
+  if (copilotMessages.length > 0) return; // Only show once per session
+
+  const suggestions = [
+    "Can I make my connection?",
+    "What time will I arrive?",
+    "I missed my train"
+  ];
+
+  addMessage('assistant', "Hi! I'm your connection assistant. Ask me about your journey timing, transfers, or arrival.", null, false);
+  updateSuggestions(suggestions);
+}
+
+function addMessage(role, text, card = null, scroll = true) {
+  const messagesContainer = document.getElementById('copilot-messages');
+  if (!messagesContainer) return;
+
+  copilotMessages.push({ role, text, card });
+
+  const messageDiv = document.createElement('div');
+  messageDiv.className = `copilot-message ${role}`;
+
+  const bubble = document.createElement('div');
+  bubble.className = 'copilot-bubble';
+  bubble.innerHTML = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
+  messageDiv.appendChild(bubble);
+
+  if (card) {
+    const cardEl = renderCard(card);
+    messageDiv.appendChild(cardEl);
+  }
+
+  messagesContainer.appendChild(messageDiv);
+
+  if (scroll) {
+    messagesContainer.scrollTop = messagesContainer.scrollHeight;
+  }
+}
+
+function renderCard(card) {
+  const cardEl = document.createElement('div');
+  cardEl.className = 'copilot-card';
+
+  if (card.type === 'transfer') {
+    cardEl.innerHTML = `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Transfer at</span>
+        <span class="copilot-card-value">${card.station}</span>
+      </div>
+      ${card.arriveAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Arrive</span>
+        <span class="copilot-card-value">${card.arriveAt}</span>
+      </div>` : ''}
+      ${card.departAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Connecting train</span>
+        <span class="copilot-card-value">${card.departAt}</span>
+      </div>` : ''}
+      ${card.transferMin !== null && card.transferMin !== undefined ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Transfer time</span>
+        <span class="copilot-card-value">${card.transferMin} min</span>
+      </div>` : ''}
+      ${card.feasibility ? `<span class="copilot-card-badge ${card.feasibility.toLowerCase()}">${card.feasibility}</span>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+    `;
+  } else if (card.type === 'departure') {
+    cardEl.innerHTML = `
+      ${card.operator ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Operator</span>
+        <span class="copilot-card-value">${card.operator}</span>
+      </div>` : ''}
+      ${card.station ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">From</span>
+        <span class="copilot-card-value">${card.station}</span>
+      </div>` : ''}
+      ${card.departAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Departs</span>
+        <span class="copilot-card-value">${card.departAt}</span>
+      </div>` : ''}
+      ${card.headsign ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Toward</span>
+        <span class="copilot-card-value">${card.headsign}</span>
+      </div>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+    `;
+  } else if (card.type === 'arrival') {
+    cardEl.innerHTML = `
+      ${card.departAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Depart</span>
+        <span class="copilot-card-value">${card.departAt}</span>
+      </div>` : ''}
+      ${card.arriveAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Arrive</span>
+        <span class="copilot-card-value">${card.arriveAt}</span>
+      </div>` : ''}
+      ${card.totalMin ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Total time</span>
+        <span class="copilot-card-value">${card.totalMin} min</span>
+      </div>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+    `;
+  }
+
+  return cardEl;
+}
+
+function updateSuggestions(suggestions) {
+  const suggestionsContainer = document.getElementById('copilot-suggestions');
+  if (!suggestionsContainer) return;
+
+  suggestionsContainer.innerHTML = '';
+
+  suggestions.forEach(text => {
+    const chip = document.createElement('button');
+    chip.className = 'copilot-suggestion';
+    chip.textContent = text;
+    suggestionsContainer.appendChild(chip);
+  });
 }
 
 init().catch(showFatalError);

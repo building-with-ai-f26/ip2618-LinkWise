@@ -1,0 +1,348 @@
+/**
+ * Connection Copilot Tests (Build 5)
+ * 
+ * Tests the deterministic intent parser and response generator
+ * for LinkWise's conversational assistant.
+ */
+
+const { parseIntent, generateResponse, INTENT_PATTERNS } = require('../docs/app/connection_copilot.js');
+
+// Test configuration
+let pass = 0;
+let fail = 0;
+
+function check(label, condition) {
+  if (condition) {
+    console.log(`  ✓ ${label}`);
+    pass++;
+  } else {
+    console.log(`  ✗ ${label}`);
+    fail++;
+  }
+}
+
+// ===========================================================================
+// MOCK DEPENDENCIES
+// ===========================================================================
+
+// Mock calculateJourneyMetrics
+function mockCalculateJourneyMetrics(commute, activeLegIndex, now) {
+  if (!commute) return null;
+  
+  // Single-leg commute
+  if (commute.legs.length === 1) {
+    return {
+      mode: 'fixed',
+      firstDep: new Date('2026-12-01T08:00:00'),
+      finalArr: new Date('2026-12-01T08:25:00'),
+      totalMin: 25,
+      hasFullData: true
+    };
+  }
+  
+  // Multi-leg commute
+  return {
+    mode: 'arrive_by',
+    firstDep: new Date('2026-12-01T08:00:00'),
+    firstArr: new Date('2026-12-01T08:15:00'),
+    transferStation: 'Hoboken',
+    secondDep: new Date('2026-12-01T08:22:00'),
+    finalArr: new Date('2026-12-01T08:40:00'),
+    totalMin: 40,
+    transferMin: 7,
+    comfortable: true,
+    tight: false,
+    hasFullData: true
+  };
+}
+
+// Mock legStatus
+function mockLegStatus(leg, now) {
+  if (leg.serviceId === 'live_123') return 'LIVE';
+  if (leg.serviceId === 'demo_nj') return 'DEMO';
+  if (leg.serviceId === 'scheduled_path') return 'SCHEDULED';
+  return 'MOCK';
+}
+
+// Mock ScheduleService
+const mockScheduleService = {
+  upcomingDepartures: (serviceId, boardTime, options) => {
+    const departures = [
+      { when: new Date('2026-12-01T08:00:00'), headsign: 'Exchange Place' },
+      { when: new Date('2026-12-01T08:10:00'), headsign: 'Exchange Place' },
+      { when: new Date('2026-12-01T08:20:00'), headsign: 'Exchange Place' }
+    ];
+    return departures;
+  },
+  describeService: (serviceId) => {
+    return {
+      operatorName: 'HBLR',
+      originName: 'Port Imperial',
+      destinationName: 'Hoboken'
+    };
+  }
+};
+
+// Mock commutes
+const mockCommuteSingleLeg = {
+  id: 'cmt_single',
+  name: 'Single Leg Test',
+  legs: [
+    { serviceId: 'demo_nj', station: 'Port Imperial' }
+  ]
+};
+
+const mockCommuteMultiLeg = {
+  id: 'cmt_multi',
+  name: 'Multi Leg Test',
+  legs: [
+    { serviceId: 'demo_nj', station: 'Port Imperial' },
+    { serviceId: 'scheduled_path', station: 'Hoboken' }
+  ]
+};
+
+const mockDeps = {
+  calculateJourneyMetrics: mockCalculateJourneyMetrics,
+  legStatus: mockLegStatus,
+  ScheduleService: mockScheduleService
+};
+
+// ===========================================================================
+// INTENT PARSING TESTS
+// ===========================================================================
+
+console.log('\\n=== Intent Parsing Tests ===\\n');
+
+console.log('Transfer Feasibility Intent:');
+check('Matches \"can i make my connection\"', parseIntent('can i make my connection').intent === 'transfer_feasibility');
+check('Matches \"will i make my path\"', parseIntent('will i make my path').intent === 'transfer_feasibility');
+check('Matches \"is my connection tight\"', parseIntent('is my connection tight').intent === 'transfer_feasibility');
+check('Matches \"do i have enough time for transfer\"', parseIntent('do i have enough time for transfer').intent === 'transfer_feasibility');
+check('Matches \"transfer possible\"', parseIntent('transfer possible').intent === 'transfer_feasibility');
+check('Case insensitive', parseIntent('CAN I MAKE MY CONNECTION').intent === 'transfer_feasibility');
+
+console.log('\\nMissed Train Intent:');
+check('Matches \"i missed my train\"', parseIntent('i missed my train').intent === 'missed_train');
+check('Matches \"missed my light rail\"', parseIntent('missed my light rail').intent === 'missed_train');
+check('Matches "whats the next train"', parseIntent("what's the next train").intent === 'missed_train');
+check('Matches \"when is next departure\"', parseIntent('when is next departure').intent === 'missed_train');
+check('Matches \"alternative\"', parseIntent('alternative').intent === 'missed_train');
+
+console.log('\\nArrival Time Intent:');
+check('Matches \"what time will i arrive\"', parseIntent('what time will i arrive').intent === 'arrival_time');
+check('Matches \"when do i arrive\"', parseIntent('when do i arrive').intent === 'arrival_time');
+check('Matches \"arrival time\"', parseIntent('arrival time').intent === 'arrival_time');
+check('Matches \"eta\"', parseIntent('eta').intent === 'arrival_time');
+check('Matches \"how long is the trip\"', parseIntent('how long is the trip').intent === 'arrival_time');
+check('Matches \"total duration\"', parseIntent('total duration').intent === 'arrival_time');
+
+console.log('\\nTransfer Buffer Intent:');
+check('Matches \"how much time do i have\"', parseIntent('how much time do i have').intent === 'transfer_buffer');
+check('Matches \"how long until\"', parseIntent('how long until').intent === 'transfer_buffer');
+check('Matches \"transfer time\"', parseIntent('transfer time').intent === 'transfer_buffer');
+check('Matches \"how long at the transfer\"', parseIntent('how long at the transfer').intent === 'transfer_buffer');
+check('Matches \"buffer\"', parseIntent('buffer').intent === 'transfer_buffer');
+
+console.log('\\nPlatform Info Intent:');
+check('Matches \"what track\"', parseIntent('what track').intent === 'platform_info');
+check('Matches \"which platform\"', parseIntent('which platform').intent === 'platform_info');
+check('Matches \"where does my train leave\"', parseIntent('where does my train leave').intent === 'platform_info');
+check('Matches \"platform number\"', parseIntent('platform number').intent === 'platform_info');
+
+console.log('\\nHelp Intent:');
+check('Matches \"help\"', parseIntent('help').intent === 'help');
+check('Matches \"what can you do\"', parseIntent('what can you do').intent === 'help');
+check('Matches \"how does this work\"', parseIntent('how does this work').intent === 'help');
+
+console.log('\\nUnknown Intent:');
+check('Returns unknown for gibberish', parseIntent('asdfghjkl').intent === 'unknown');
+check('Returns unknown for empty string', parseIntent('').intent === 'unknown');
+check('Returns unknown for unmatched query', parseIntent('tell me a joke').intent === 'unknown');
+
+// ===========================================================================
+// RESPONSE GENERATION TESTS
+// ===========================================================================
+
+console.log('\\n=== Response Generation Tests ===\\n');
+
+console.log('Transfer Feasibility Responses:');
+{
+  const parsed = { intent: 'transfer_feasibility' };
+  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  
+  check('Returns text response', !!response.text);
+  check('Includes transfer time in minutes', response.text.includes('7 minutes'));
+  check('Includes transfer station', response.text.includes('Hoboken'));
+  check('Returns transfer card', response.card && response.card.type === 'transfer');
+  check('Card has station', response.card.station === 'Hoboken');
+  check('Card has transferMin', response.card.transferMin === 7);
+  check('Card has feasibility', !!response.card.feasibility);
+  check('Provides suggestions', response.suggestions && response.suggestions.length > 0);
+}
+
+console.log('\\nTransfer Feasibility - Single Leg:');
+{
+  const parsed = { intent: 'transfer_feasibility' };
+  const response = generateResponse(parsed, mockCommuteSingleLeg, new Date(), mockDeps);
+  
+  check('Explains no transfer needed', response.text.toLowerCase().includes('single'));
+  check('No card for single leg', !response.card);
+}
+
+console.log('\\nMissed Train Responses:');
+{
+  const parsed = { intent: 'missed_train' };
+  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  
+  check('Returns text response', !!response.text);
+  check('Includes departure time', response.text.includes('8:10 AM') || response.text.includes('8:00 AM'));
+  check('Returns departure card', response.card && response.card.type === 'departure');
+  check('Card has station', !!response.card.station);
+  check('Card has departAt', !!response.card.departAt);
+  check('Provides suggestions', response.suggestions && response.suggestions.length > 0);
+}
+
+console.log('\\nArrival Time Responses:');
+{
+  const parsed = { intent: 'arrival_time' };
+  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  
+  check('Returns text response', !!response.text);
+  check('Includes arrival time', response.text.includes('8:40 AM'));
+  check('Includes total time', response.text.includes('40 minutes'));
+  check('Returns arrival card', response.card && response.card.type === 'arrival');
+  check('Card has arriveAt', !!response.card.arriveAt);
+  check('Card has totalMin', response.card.totalMin === 40);
+  check('Provides suggestions', response.suggestions && response.suggestions.length > 0);
+}
+
+console.log('\\nTransfer Buffer Responses:');
+{
+  const parsed = { intent: 'transfer_buffer' };
+  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  
+  check('Returns text response', !!response.text);
+  check('Includes transfer time', response.text.includes('7 minutes'));
+  check('Includes transfer station', response.text.includes('Hoboken'));
+  check('Returns transfer card', response.card && response.card.type === 'transfer');
+  check('Provides suggestions', response.suggestions && response.suggestions.length > 0);
+}
+
+console.log('\\nPlatform Info Responses:');
+{
+  const parsed = { intent: 'platform_info' };
+  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  
+  check('Explains unavailability', response.text.toLowerCase().includes('not available') || response.text.toLowerCase().includes("aren't available"));
+  check('No card for unavailable info', !response.card);
+  check('Provides alternative suggestions', response.suggestions && response.suggestions.length > 0);
+}
+
+console.log('\\nHelp Responses:');
+{
+  const parsed = { intent: 'help' };
+  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  
+  check('Returns helpful text', !!response.text);
+  check('Includes example questions', response.text.includes('connection') || response.text.includes('arrive'));
+  check('Provides suggestions', response.suggestions && response.suggestions.length > 0);
+}
+
+console.log('\\nUnknown Responses:');
+{
+  const parsed = { intent: 'unknown' };
+  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  
+  check('Returns polite unclear message', !!response.text);
+  check('Provides helpful suggestions', response.suggestions && response.suggestions.length > 0);
+}
+
+console.log('\\nNo Active Commute:');
+{
+  const parsed = { intent: 'transfer_feasibility' };
+  const response = generateResponse(parsed, null, new Date(), mockDeps);
+  
+  check('Explains no commute selected', response.text.toLowerCase().includes('commute'));
+  check('No card when no commute', !response.card);
+}
+
+// ===========================================================================
+// DATA LABELING TESTS
+// ===========================================================================
+
+console.log('\\n=== Data Labeling Tests ===\\n');
+
+console.log('Data Source Labels:');
+{
+  const liveCommute = {
+    legs: [{ serviceId: 'live_123', station: 'Times Square' }]
+  };
+  const demoCommute = {
+    legs: [{ serviceId: 'demo_nj', station: 'Port Imperial' }]
+  };
+  const scheduledCommute = {
+    legs: [{ serviceId: 'scheduled_path', station: 'Hoboken' }]
+  };
+  
+  const parsed = { intent: 'arrival_time' };
+  
+  const liveResponse = generateResponse(parsed, liveCommute, new Date(), mockDeps);
+  check('LIVE label for live service', liveResponse.card && liveResponse.card.dataSource === 'LIVE');
+  
+  const demoResponse = generateResponse(parsed, demoCommute, new Date(), mockDeps);
+  check('DEMO label for demo service', demoResponse.card && demoResponse.card.dataSource === 'DEMO');
+  
+  const scheduledResponse = generateResponse(parsed, scheduledCommute, new Date(), mockDeps);
+  check('SCHEDULED label for scheduled service', scheduledResponse.card && scheduledResponse.card.dataSource === 'SCHEDULED');
+}
+
+// ===========================================================================
+// EDGE CASES
+// ===========================================================================
+
+console.log('\\n=== Edge Case Tests ===\\n');
+
+console.log('Missing Data Handling:');
+{
+  // Mock commute with incomplete metrics
+  const incompleteMetricsMock = (commute, activeLegIndex, now) => null;
+  const incompleteDeps = { ...mockDeps, calculateJourneyMetrics: incompleteMetricsMock };
+  
+  const parsed = { intent: 'transfer_feasibility' };
+  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), incompleteDeps);
+  
+  check('Handles null metrics gracefully', !!response.text);
+  check('Explains unavailability', response.text.toLowerCase().includes("can't calculate") || response.text.toLowerCase().includes("don't have"));
+  check('No card when metrics unavailable', !response.card);
+}
+
+console.log('\\nEmpty/Invalid Input:');
+{
+  check('Handles null input', parseIntent(null).intent === 'unknown');
+  check('Handles undefined input', parseIntent(undefined).intent === 'unknown');
+  check('Handles number input', parseIntent(123).intent === 'unknown');
+  check('Handles object input', parseIntent({}).intent === 'unknown');
+}
+
+console.log('\\nNatural Variations:');
+{
+  check('Handles \"Can I catch my PATH\"', parseIntent('can i catch my path').intent === 'transfer_feasibility');
+  check('Handles \"will i get there\"', parseIntent('will i get there').intent === 'arrival_time');
+  check('Handles \"i miss my hblr\"', parseIntent('i miss my hblr').intent === 'missed_train');
+  check('Handles \"how long between trains\"', parseIntent('how long between trains').intent === 'transfer_buffer');
+}
+
+// ===========================================================================
+// SUMMARY
+// ===========================================================================
+
+console.log(`\\n${'='.repeat(60)}`);
+console.log(`Total: ${pass + fail} tests | ${pass} passed | ${fail} failed`);
+
+if (fail > 0) {
+  console.log('\\n❌ SOME TESTS FAILED');
+  process.exit(1);
+} else {
+  console.log('\\n✅ ALL TESTS PASSED');
+  process.exit(0);
+}
