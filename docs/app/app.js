@@ -857,7 +857,12 @@ function commutePlan(commute, now) {
       ? legDepartures(commute.legs[0], now)
       : ScheduleService.upcomingDepartures(leg0, d === 0 ? now : midnightOf(date));
     if (!deps.length) continue;
-    return Object.assign({ feasible: true, date, isToday: true, board: deps[0].when, finalArrive: null, plan: null }, base);
+    // BUG FIX (Build 5 browser-level integration check): isToday must reflect
+    // the actual day offset found (d === 0), matching the arrive_by/fixed
+    // branches above. It was previously hardcoded to `true`, which could
+    // make suggestCommuteId() wrongly treat a commute whose next available
+    // departure is several days out as if it were happening today.
+    return Object.assign({ feasible: true, date, isToday: d === 0, board: deps[0].when, finalArrive: null, plan: null }, base);
   }
   return Object.assign({
     feasible: false,
