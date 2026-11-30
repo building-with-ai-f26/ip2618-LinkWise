@@ -1149,9 +1149,30 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
     const leg0Info = ScheduleService.describeService(c.legs[0].serviceId);
     const leg1Info = ScheduleService.describeService(c.legs[1].serviceId);
     
-    // Get second leg departure options
-    const sel1 = selectLegDepartures(c, 1, now);
-    const secondDep = sel1.deps && sel1.deps[0];
+    // Get second leg departure options. Before the rider has boarded leg 0,
+    // selectLegDepartures() intentionally anchors leg 1 on the DEVICE CLOCK
+    // (it answers "what would the live countdown show for leg 2 right now",
+    // correct for that purpose) -- but that is NOT chronologically valid
+    // for a full-journey PREVIEW: it can return a leg-2 departure that is
+    // sooner than, and unrelated to, leg 0's actual scheduled arrival
+    // (found via real SCHEDULED-data testing: an evening PATH arriving
+    // Hoboken 17:19 was paired with an HBLR departing 17:01 -- before the
+    // rider could possibly arrive). For this preview we instead anchor leg
+    // 1 on leg 0's own scheduled arrival, using the SAME transfer-aware,
+    // buffer-respecting lookup already used once the rider HAS boarded, so
+    // the result is always a real, chronologically valid chain.
+    let secondDep = null;
+    if (firstDep.arr) {
+      const onward = ScheduleService.onwardDepartures(c.legs[1].serviceId, firstDep.arr, { minBufferMin: MIN_TRANSFER_BUFFER_MIN, lookaheadDays: 2 });
+      secondDep = onward && onward[0];
+    }
+    if (!secondDep) {
+      // No scheduled arrival for leg 0 (e.g. MOCK legs never have one) --
+      // fall back to the prior "now"-anchored lookup so MOCK-only commutes
+      // keep their existing (already-tested) partial-data behavior.
+      const sel1 = selectLegDepartures(c, 1, now);
+      secondDep = sel1.deps && sel1.deps[0];
+    }
     
     if (firstDep.arr && secondDep && secondDep.when) {
       // We have both legs' timing - calculate full journey

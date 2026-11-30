@@ -360,6 +360,33 @@ console.log('\nTest 8: Missing Data Is Explained Specifically (Real Unresolvable
   check('Does not fabricate a card for data that does not exist', !response.card);
 }
 
+console.log('\nTest 9: Second-Leg Departure Is Chronologically Valid (Tuesday MVP foundation fix)');
+{
+  // Found via real-SCHEDULED-data testing while building the Tuesday MVP
+  // itinerary engine: calculateJourneyMetrics()'s not-yet-boarded path used
+  // to anchor leg 2's departure search on "now" (via selectLegDepartures'
+  // intentional live-countdown behavior) instead of on leg 1's own
+  // scheduled arrival. At a "now" that falls between two runs of leg 0,
+  // this could pair a LATER leg-0 departure with an EARLIER leg-1
+  // departure that the rider could not possibly make -- e.g. real PATH/
+  // HBLR schedule testing produced a transfer of -18 minutes (a "connection"
+  // departing before the inbound train arrived) before this fix.
+  sandbox.__setCommutes([morningCommute]);
+  // 8:10 AM is AFTER the DEMO morning commute's 7:56/8:08 HBLR runs but
+  // BEFORE its 8:17 PATH run -- the exact kind of "now" that exposed the
+  // bug: the next HBLR at/after 8:10 is actually the 9:30 run, so a
+  // correct preview must pair it with a PATH departure AFTER 9:42, not
+  // with the already-past-chronologically-unrelated 8:17 PATH.
+  const now = new Date('2026-12-01T08:10:00');
+  const metrics = calculateJourneyMetrics(morningCommute, 0, now);
+  
+  check('Produced a result', !!metrics);
+  check('Second leg departs AFTER first leg arrives (chronologically valid)', 
+    metrics && metrics.secondDep && metrics.firstArr && metrics.secondDep.getTime() > metrics.firstArr.getTime());
+  check('Transfer time is non-negative (a real, makeable connection)', 
+    metrics && metrics.transferMin != null && metrics.transferMin >= 0);
+}
+
 console.log('\n============================================================');
 console.log(`Total: ${testsPassed + testsFailed} tests | ${testsPassed} passed | ${testsFailed} failed`);
 console.log('============================================================\n');
