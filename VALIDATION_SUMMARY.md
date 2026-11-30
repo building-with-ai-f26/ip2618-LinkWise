@@ -26,7 +26,10 @@
 
 **Impact:**
 - Every new visitor gets "Monday → NYU (Port Imperial)" in their personal commutes
-- Exposes home location (Port Imperial, Weehawken NJ) and destination (NYU)
+- Appears as an un-flagged personal commute instead of a labeled DEMO *(the
+  station/institution names are themselves part of the now-approved public
+  DEMO dataset; the problem at this point in time was the missing demo flag,
+  not the place names — neighborhood-level detail redacted here)*
 - Defeats the privacy fixes for personal samples
 
 **Current behavior:**

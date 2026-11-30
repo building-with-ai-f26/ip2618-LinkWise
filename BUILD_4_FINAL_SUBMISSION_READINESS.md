@@ -32,10 +32,10 @@
 
 ### 2. Track B Requirements ✅
 
-**3 Real Participants:**
-- ✅ Participant 1: NYU student, Jersey City → Manhattan commuter
-- ✅ Participant 2: Working professional, Hoboken → Manhattan commuter
-- ✅ Participant 3: NYU student, Weehawken → Manhattan commuter
+**3 Real Participants:** *(per-participant occupation/home-area/route
+breakdown redacted here to protect participant privacy — see
+BUILD_4_TRACK_B_EVIDENCE.md for the privacy-reviewed version of this
+evidence)*
 - All recruited outside class, all target users (NJ-NYC commuters)
 
 **Testing Evidence:**

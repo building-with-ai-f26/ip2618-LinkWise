@@ -28,12 +28,11 @@
 
 ### 1. Track B User Testing ✅
 
-**Method:** Moderated observation with 3 real NJ-NYC commuters
-
-**Participants:**
-1. NYU student (Jersey City → Manhattan, PATH + subway)
-2. Working professional (Hoboken → Manhattan, PATH)
-3. NYU student (Weehawken → Manhattan, NJ Transit + subway)
+**Method:** Moderated observation with 3 real NJ-NYC commuters, recruited
+outside class *(per-participant occupation/home-area/route breakdown
+redacted here to protect participant privacy — see
+BUILD_4_TRACK_B_EVIDENCE.md for the privacy-reviewed version of this
+evidence)*
 
 **Key Findings:**
 1. **Unclear value vs. Google Maps** (3/3) — large countdown with no journey context

@@ -285,11 +285,15 @@ Total: 270/270 passing (100%)
 
 ### Personal Information Removed
 
-✅ Home location (Port Imperial, Weehawken NJ)  
-✅ Work/school destination (NYU, Greenwich Village)  
+*(Specific neighborhood names and exact return times are redacted here —
+naming them would re-expose the routine this fix removes. See the code fix
+above for what was actually changed.)*
+
+✅ A specific real home-area boarding station  
+✅ A specific real work/school destination  
 ✅ Class schedule (10:30 AM Monday)  
 ✅ Commute pattern (Mon-Fri weekday routine)  
-✅ Return pattern (5:12 PM "Evening Home")  
+✅ A specific real return-trip time, labeled "Evening Home"  
 
 ### What Remains (Intentional/Generic)
 

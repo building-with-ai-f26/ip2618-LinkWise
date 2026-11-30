@@ -48,10 +48,13 @@
 }
 ```
 
-**What This Exposes:**
-- Home area: Port Imperial (Weehawken, NJ)
-- Destination: NYU (Greenwich Village, NYC)
-- Arrival goal: 10:30 AM (class time)
+**What This Exposes:** *(neighborhood-level detail redacted here — the
+public station/institution names Port Imperial and NYU are themselves part
+of the now-approved, clearly-labeled DEMO dataset; what was actually wrong
+at this point in time was the missing `"demo": true` flag below, not the
+public place names)*
+- A specific boarding station and destination institution, without a DEMO flag
+- Arrival goal: 10:30 AM (now the approved generic DEMO target time)
 - Routine: Monday commute pattern
 
 **Current Behavior:**
