@@ -7,6 +7,7 @@
  * Supported question types:
  * - Transfer feasibility ("Can I make my connection?")
  * - Missed trains ("I missed my train")
+ * - Next commute ("What's my next commute?")
  * - Arrival time ("What time will I arrive?")
  * - Transfer buffer ("How long do I have to transfer?")
  * - Platform information ("What track?")
@@ -319,6 +320,16 @@ const INTENT_PATTERNS = {
     /track (number|assignment)/i
   ],
   
+  // Next commute (Priority 5): "what's my next commute" -- distinct from
+  // missed_train's "what's the next train/light rail", which asks about a
+  // specific leg's departure, not which SAVED COMMUTE is relevant right now.
+  next_commute: [
+    /what('s| is) my next commute/i,
+    /which commute (is|should)/i,
+    /what commute (is|should)/i,
+    /what('s| is) (coming up|next) (today|this week)?/i
+  ],
+  
   // Help / unclear
   help: [
     /help/i,
@@ -390,6 +401,13 @@ function generateResponse(parsed, commute, now, deps) {
       // rider's exact wording to resolve which leg ("I missed my PATH").
       return handleMissedTrain(commute, now, deps, parsed.rawText);
     
+    case 'next_commute':
+      // Reuses the SAME suggestCommuteId/commutePlan the dashboard uses --
+      // no separate commute-selection logic. Works even with no explicit
+      // active commute, and is not weekday-gated (a rider can ask this on
+      // a weekend to learn about Monday's commute).
+      return handleNextCommute(commute, now, deps);
+    
     case 'arrival_time':
     case 'transfer_buffer':
     case 'platform_info':
@@ -416,21 +434,132 @@ function generateResponse(parsed, commute, now, deps) {
 }
 
 /**
+ * Determine which leg index to use when asking the copilot about THIS
+ * commute's current transfer/arrival status. Mirrors the dashboard exactly:
+ * calculateJourneyMetrics() only ever produces a result for leg 0 -- the
+ * dashboard itself (app.js renderCountdown) stops showing journey-summary
+ * data once the rider has boarded past leg 0. The copilot must reflect the
+ * SAME real progress instead of silently re-answering as if the rider
+ * hasn't started yet (Priority 1/2: no hardcoded activeLegIndex=0).
+ */
+function resolveRealActiveLegIndex(commute, deps) {
+  const { activeCommuteId, activeLegIndex } = deps;
+  if (commute && activeCommuteId != null && commute.id === activeCommuteId && typeof activeLegIndex === 'number') {
+    return activeLegIndex;
+  }
+  return 0;
+}
+
+/**
+ * Honest message for when the rider has already boarded past leg 0: we
+ * deliberately do NOT fall back to answering as if they hadn't started
+ * (that was the root cause of the dashboard/copilot disagreement found in
+ * the Build 5 audit) -- we say so plainly instead.
+ */
+function midJourneyUnavailableMessage() {
+  return "You're already partway through this journey, so I can't recalculate the original connection from the start. Check the dashboard for your current leg's status.";
+}
+
+/**
+ * Explain why calculateJourneyMetrics(commute, 0, now) found no first-leg
+ * departure at all. Shared by every handler that needs this exact
+ * reasoning, instead of re-deriving it independently in each one
+ * (duplicated-logic finding from the Build 5 audit).
+ */
+function describeNoFirstLegData(commute, deps, now) {
+  const { legStatus, ScheduleService } = deps;
+  const leg0 = commute.legs && commute.legs[0];
+  const leg0Status = leg0 && legStatus ? legStatus(leg0, now) : 'UNKNOWN';
+  const leg0Name = leg0 ? (ScheduleService.describeService(leg0.serviceId)?.operatorName || 'the first leg') : 'this commute';
+  if (leg0Status === 'UNAVAILABLE') return `${leg0Name}'s schedule is currently UNAVAILABLE`;
+  if (leg0Status === 'MOCK') return `${leg0Name} uses illustrative MOCK data and has no further scheduled departures in range`;
+  return `I don't have a first-leg departure for this commute right now`;
+}
+
+/**
+ * Handle "what's my next commute" questions (Priority 5). Reuses the
+ * dashboard's own suggestCommuteId()/commutePlan() -- no separate
+ * commute-selection algorithm is introduced.
+ */
+function handleNextCommute(commute, now, deps) {
+  const { getSavedCommutes, suggestCommuteId, commutePlan } = deps;
+  
+  if (!getSavedCommutes || !suggestCommuteId || !commutePlan) {
+    return {
+      text: "I can't look up your saved commutes right now.",
+      card: null,
+      suggestions: []
+    };
+  }
+  
+  const allCommutes = getSavedCommutes() || [];
+  if (allCommutes.length === 0) {
+    return {
+      text: "I don't see any saved commutes yet. Create one to get started.",
+      card: null,
+      suggestions: []
+    };
+  }
+  
+  const pickedId = suggestCommuteId(now);
+  const picked = allCommutes.find(c => c.id === pickedId);
+  if (!picked) {
+    return {
+      text: "I don't see an eligible upcoming commute in your saved list right now.",
+      card: null,
+      suggestions: ["Help"]
+    };
+  }
+  
+  const plan = commutePlan(picked, now);
+  if (!plan || !plan.feasible) {
+    return {
+      text: `Your most relevant saved commute is **${picked.name}**, but I don't see an eligible upcoming departure for it right now${plan && plan.reason ? ` (${plan.reason})` : ''}.`,
+      card: null,
+      suggestions: ["Help"]
+    };
+  }
+  
+  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const dayLabel = plan.isToday ? 'today' : `on ${dayNames[plan.date.getDay()]}`;
+  const boardTime = formatTime(plan.board);
+  
+  const card = {
+    type: 'next-commute',
+    name: picked.name,
+    boardAt: boardTime,
+    dayLabel: plan.isToday ? 'Today' : dayNames[plan.date.getDay()],
+    dataSource: getDataSourceLabel(picked, deps, [0])
+  };
+  
+  return {
+    text: `Your next commute is **${picked.name}**, boarding **${boardTime}** ${dayLabel}.`,
+    card: card,
+    suggestions: ["Can I make my connection?", "What time will I arrive?"]
+  };
+}
+
+/**
  * Handle transfer feasibility questions
  */
 function handleTransferFeasibility(commute, now, deps) {
-  const { calculateJourneyMetrics, ScheduleService, legStatus } = deps;
-  const metrics = calculateJourneyMetrics(commute, 0, now);
+  const { calculateJourneyMetrics } = deps;
+  
+  // Priority 1/2: use the rider's REAL current leg, never a hardcoded 0.
+  const realActiveLegIndex = resolveRealActiveLegIndex(commute, deps);
+  if (realActiveLegIndex > 0) {
+    return {
+      text: midJourneyUnavailableMessage(),
+      card: null,
+      suggestions: ["What time will I arrive?", "Help"]
+    };
+  }
+  
+  const metrics = calculateJourneyMetrics(commute, realActiveLegIndex, now);
   
   if (!metrics) {
-    const leg0 = commute.legs && commute.legs[0];
-    const leg0Status = leg0 && legStatus ? legStatus(leg0, now) : 'UNKNOWN';
-    const leg0Name = leg0 ? (ScheduleService.describeService(leg0.serviceId)?.operatorName || 'the first leg') : 'this commute';
-    const reasonText = leg0Status === 'UNAVAILABLE'
-      ? `${leg0Name}'s schedule is currently UNAVAILABLE`
-      : `I don't have a first-leg departure for this commute right now`;
     return {
-      text: `I can't calculate transfer timing because ${reasonText}.`,
+      text: `I can't calculate transfer timing because ${describeNoFirstLegData(commute, deps, now)}.`,
       card: null,
       suggestions: ["What time will I arrive?", "Help"]
     };
@@ -477,7 +606,9 @@ function handleTransferFeasibility(commute, now, deps) {
     explanation = `The timing shows **${Math.abs(transferMin)} minutes late** for your connection at **${station}**. This connection isn't feasible with the current schedule.`;
   }
   
-  // Build connection card
+  // Build connection card. dataSource reflects BOTH legs involved in this
+  // transfer (Priority 4: the label must correspond to the leg(s) actually
+  // being discussed, not always leg 0).
   const card = {
     type: 'transfer',
     station: station,
@@ -485,7 +616,7 @@ function handleTransferFeasibility(commute, now, deps) {
     departAt: metrics.secondDep ? formatTime(metrics.secondDep) : null,
     transferMin: transferMin,
     feasibility: feasibility,
-    dataSource: getDataSourceLabel(commute, deps)
+    dataSource: getDataSourceLabel(commute, deps, [0, 1])
   };
   
   return {
@@ -506,7 +637,7 @@ function handleTransferFeasibility(commute, now, deps) {
  *   ("Actually, I missed my PATH").
  */
 function handleMissedTrain(commute, now, deps, rawText) {
-  const { ScheduleService, calculateJourneyMetrics, getSavedCommutes, selectLegDepartures } = deps;
+  const { ScheduleService, calculateJourneyMetrics, getSavedCommutes } = deps;
   
   // Product scope: automatic inference covers Monday-Friday journeys only.
   // (Previously saved/viewable weekend commutes are unaffected — this gate
@@ -556,10 +687,10 @@ function handleMissedTrain(commute, now, deps, rawText) {
         legTime = formatTime(originalMetrics.secondDep);
       }
       
-      const optionText = `${legInfo?.operatorName || 'train'} from ${legInfo?.originName || commute.legs[i].station}${legTime ? ', ' + legTime : ''}`;
+      const optionText = `${legInfo?.operatorName || 'train'} from ${legInfo?.originName || 'this leg'}${legTime ? ', ' + legTime : ''}`;
       options.push({
         text: optionText,
-        suggestion: `I missed my ${legInfo?.operatorName || 'train from ' + (legInfo?.originName || commute.legs[i].station)}`
+        suggestion: `I missed my ${legInfo?.operatorName || 'train from ' + (legInfo?.originName || 'this leg')}`
       });
     }
     
@@ -578,14 +709,26 @@ function handleMissedTrain(commute, now, deps, rawText) {
   const serviceId = leg.serviceId;
   const plannedDeparture = resolvedContext.departure;
   
+  // Priority 4: fail honestly if we don't even recognize this leg's service,
+  // instead of falling through to a nonexistent `leg.station` field (the
+  // real persisted commute schema never has one -- only {serviceId,
+  // preferredTime}) and silently rendering "undefined".
+  const resolvedServiceInfo = ScheduleService.describeService(serviceId);
+  if (!resolvedServiceInfo) {
+    return {
+      text: "I don't recognize this leg's service, so I can't look up its schedule.",
+      card: null,
+      suggestions: ["Help"]
+    };
+  }
+  
   // Phrase the lead-in according to how certain we actually are: an explicit
   // mention or confirmed boarding progress is stated directly; a pure
   // time-proximity guess is flagged as an assumption the rider can correct.
   let assumptionPrefix = '';
   if (commute.legs.length > 1) {
-    const serviceInfo = ScheduleService.describeService(serviceId);
     const timeStr = plannedDeparture ? formatTime(plannedDeparture) : '';
-    const legLabel = `**${timeStr}** ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}**`;
+    const legLabel = `**${timeStr}** ${resolvedServiceInfo.operatorName || 'train'} from **${resolvedServiceInfo.originName || 'this leg'}**`;
     if (reason === 'explicit-text-match' || reason === 'boarding-progress') {
       assumptionPrefix = `Got it — your ${legLabel}. `;
     } else {
@@ -600,11 +743,16 @@ function handleMissedTrain(commute, now, deps, rawText) {
   const departures = ScheduleService.upcomingDepartures(serviceId, searchAfter, { lookaheadDays: 2 });
   
   if (!departures || departures.length === 0) {
-    const status = getDataSourceLabel(commute, deps);
-    const opName = ScheduleService.describeService(serviceId)?.operatorName || 'this route';
-    const reasonText = status === 'UNAVAILABLE'
-      ? `the ${opName} schedule is currently UNAVAILABLE`
-      : `there are no further ${opName} departures in the schedule window`;
+    const status = getDataSourceLabel(commute, deps, [legIndex]);
+    const opName = resolvedServiceInfo.operatorName || 'this route';
+    let reasonText;
+    if (status === 'UNAVAILABLE') {
+      reasonText = `the ${opName} schedule is currently UNAVAILABLE`;
+    } else if (status === 'MOCK') {
+      reasonText = `${opName} uses illustrative MOCK data with a fixed, limited set of departures and none remain after the missed one`;
+    } else {
+      reasonText = `there are no further ${opName} departures in the schedule window`;
+    }
     return {
       text: `I can't find an alternative because ${reasonText}.`,
       card: null,
@@ -631,7 +779,7 @@ function handleMissedTrain(commute, now, deps, rawText) {
     };
   }
   
-  const serviceInfo = ScheduleService.describeService(serviceId);
+  const serviceInfo = resolvedServiceInfo;
   
   // Build explanation
   let explanation;
@@ -647,7 +795,7 @@ function handleMissedTrain(commute, now, deps, rawText) {
       explanation += `The next departure is at **${nextTime}**`;
     } else {
       // No assumption, state what was missed
-      explanation = `You missed the **${missedTime}** ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}**. The next departure is at **${nextTime}**`;
+      explanation = `You missed the **${missedTime}** ${serviceInfo.operatorName || 'train'} from **${serviceInfo.originName || 'this leg'}**. The next departure is at **${nextTime}**`;
     }
     if (nextTrain.headsign) {
       explanation += ` toward ${nextTrain.headsign}`;
@@ -657,8 +805,8 @@ function handleMissedTrain(commute, now, deps, rawText) {
     // Fallback if we couldn't get planned departure
     const minUntil = Math.round((nextTrain.when - now) / 60000);
     explanation = minUntil > 0
-      ? `The next ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}** departs in **${minUntil} minutes** at **${formatTime(nextTrain.when)}**`
-      : `The next ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}** departs at **${formatTime(nextTrain.when)}**`;
+      ? `The next ${serviceInfo.operatorName || 'train'} from **${serviceInfo.originName || 'this leg'}** departs in **${minUntil} minutes** at **${formatTime(nextTrain.when)}**`
+      : `The next ${serviceInfo.operatorName || 'train'} from **${serviceInfo.originName || 'this leg'}** departs at **${formatTime(nextTrain.when)}**`;
     
     if (nextTrain.headsign) {
       explanation += ` toward ${nextTrain.headsign}`;
@@ -666,40 +814,62 @@ function handleMissedTrain(commute, now, deps, rawText) {
     explanation += '.';
   }
   
-  // Try to recompute downstream journey if multi-leg
+  // Recompute the downstream journey using the ACTUAL resolved leg, not a
+  // hardcoded assumption that leg 0 was missed (Priority 1 fix -- this was
+  // the root cause of the "93-minute arrival delay for a 13-minute-late
+  // train" defect found in the Build 5 audit, where a missed CONNECTING
+  // leg incorrectly searched commute.legs[1] again from its own arrival).
   let updatedArrival = null;
   let arrivalDelay = null;
   let originalArrival = null;
   let departureDelay = null;
+  let downstreamDataNote = null;
   
-  // Calculate departure delay
+  // Departure delay and arrival delay are calculated INDEPENDENTLY --
+  // never assume they're the same number.
   if (plannedDeparture) {
     departureDelay = Math.round((nextTrain.when - plannedDeparture) / 60000);
   }
   
-  if (commute.legs.length > 1 && nextTrain.arr && selectLegDepartures) {
-    // Get original metrics for comparison
-    const originalMetrics = calculateJourneyMetrics ? calculateJourneyMetrics(commute, 0, now) : null;
-    
-    if (originalMetrics && originalMetrics.finalArr) {
-      originalArrival = originalMetrics.finalArr;
-    }
-    
-    // Find connecting departure after the new arrival at transfer
-    const transferArrival = nextTrain.arr;
-    const secondLeg = commute.legs[1];
-    const connectingDeps = ScheduleService.upcomingDepartures(secondLeg.serviceId, transferArrival, { lookaheadDays: 1 });
-    
-    if (connectingDeps && connectingDeps.length > 0) {
-      const connecting = connectingDeps[0];
-      if (connecting.arr) {
-        updatedArrival = connecting.arr;
-        
-        // Calculate ACTUAL arrival delay (may differ from departure delay due to transfer wait)
-        if (originalArrival) {
-          arrivalDelay = Math.round((updatedArrival - originalArrival) / 60000);
+  // "Originally planned" always means the full journey as planned from the
+  // very start (leg 0), regardless of which leg was actually missed -- this
+  // is a deliberate, different concept from "the rider's real current leg"
+  // used elsewhere, so this intentionally stays calculateJourneyMetrics(c, 0, now).
+  const originalMetrics = calculateJourneyMetrics ? calculateJourneyMetrics(commute, 0, now) : null;
+  if (originalMetrics && originalMetrics.finalArr) {
+    originalArrival = originalMetrics.finalArr;
+  }
+  
+  const nextLegIndex = legIndex + 1;
+  if (nextLegIndex < commute.legs.length) {
+    // There IS a downstream leg after the one just found -- recompute the
+    // connection using THAT leg (legIndex + 1), never a hardcoded legs[1].
+    if (nextTrain.arr) {
+      const downstreamLeg = commute.legs[nextLegIndex];
+      const connectingDeps = ScheduleService.upcomingDepartures(downstreamLeg.serviceId, nextTrain.arr, { lookaheadDays: 1 });
+      if (connectingDeps && connectingDeps.length > 0) {
+        const connecting = connectingDeps[0];
+        if (connecting.arr) {
+          updatedArrival = connecting.arr;
+          if (originalArrival) {
+            arrivalDelay = Math.round((updatedArrival - originalArrival) / 60000);
+          }
         }
       }
+    } else {
+      // The found leg has no modeled arrival time (MOCK) -- honestly say so
+      // instead of silently omitting the downstream recompute.
+      const legStatusNow = getDataSourceLabel(commute, deps, [legIndex]);
+      if (legStatusNow === 'MOCK') {
+        downstreamDataNote = `I can't recompute your downstream connection because ${serviceInfo.operatorName || 'this leg'} uses illustrative MOCK data, which has no modeled arrival time.`;
+      }
+    }
+  } else if (nextTrain.arr) {
+    // legIndex IS the last leg -- the next train's own arrival IS the new
+    // final arrival. There is no further leg to search.
+    updatedArrival = nextTrain.arr;
+    if (originalArrival) {
+      arrivalDelay = Math.round((updatedArrival - originalArrival) / 60000);
     }
   }
   
@@ -725,20 +895,25 @@ function handleMissedTrain(commute, now, deps, rawText) {
   } else if (updatedArrival && !originalArrival) {
     // We have updated arrival but no original to compare
     explanation += ` You'll arrive at **${formatTime(updatedArrival)}**.`;
+  } else if (downstreamDataNote) {
+    // Priority 3: explain the permanent MOCK limitation rather than silently
+    // omitting the downstream arrival.
+    explanation += ` ${downstreamDataNote}`;
   }
   
   const card = {
     type: 'missed-train',
     missedTime: plannedDeparture ? formatTime(plannedDeparture) : null,
-    station: serviceInfo?.originName || leg.station,
+    station: serviceInfo.originName || 'this leg',
     nextDepartAt: formatTime(nextTrain.when),
     headsign: nextTrain.headsign || null,
-    operator: serviceInfo?.operatorName || null,
+    operator: serviceInfo.operatorName || null,
     departureDelay: departureDelay,
     originalArrival: originalArrival ? formatTime(originalArrival) : null,
     updatedArrival: updatedArrival ? formatTime(updatedArrival) : null,
     arrivalDelay: arrivalDelay,
-    dataSource: getDataSourceLabel(commute, deps)
+    // Priority 4: dataSource reflects the ACTUAL leg being discussed.
+    dataSource: getDataSourceLabel(commute, deps, [legIndex])
   };
   
   // Build correction suggestions for multi-leg
@@ -767,19 +942,34 @@ function handleMissedTrain(commute, now, deps, rawText) {
  */
 function handleArrivalTime(commute, now, deps) {
   const { calculateJourneyMetrics, ScheduleService, legStatus } = deps;
-  const metrics = calculateJourneyMetrics(commute, 0, now);
+  
+  // Priority 1/2: use the rider's REAL current leg, never a hardcoded 0.
+  const realActiveLegIndex = resolveRealActiveLegIndex(commute, deps);
+  if (realActiveLegIndex > 0) {
+    return {
+      text: midJourneyUnavailableMessage(),
+      card: null,
+      suggestions: ["Help"]
+    };
+  }
+  
+  const metrics = calculateJourneyMetrics(commute, realActiveLegIndex, now);
   
   if (!metrics || !metrics.finalArr) {
     let reasonText;
     if (!metrics) {
-      reasonText = "I don't have a first-leg departure for this commute right now";
+      reasonText = describeNoFirstLegData(commute, deps, now);
     } else if (commute.legs.length > 1 && !metrics.secondDep) {
       const leg1 = commute.legs[1];
       const leg1Status = leg1 && legStatus ? legStatus(leg1, now) : 'UNKNOWN';
       const leg1Name = leg1 ? (ScheduleService.describeService(leg1.serviceId)?.operatorName || 'the second leg') : 'the second leg';
-      reasonText = leg1Status === 'UNAVAILABLE'
-        ? `${leg1Name}'s schedule is currently UNAVAILABLE, so I can't compute a final arrival`
-        : `I don't have a connecting ${leg1Name} departure yet, so I can't compute a final arrival`;
+      if (leg1Status === 'MOCK') {
+        reasonText = `${leg1Name} uses illustrative MOCK data, which doesn't include arrival times, so I can't compute a final arrival for this journey. This isn't a temporary gap — MOCK legs never have this information`;
+      } else {
+        reasonText = leg1Status === 'UNAVAILABLE'
+          ? `${leg1Name}'s schedule is currently UNAVAILABLE, so I can't compute a final arrival`
+          : `I don't have a connecting ${leg1Name} departure yet, so I can't compute a final arrival`;
+      }
     } else {
       reasonText = "I don't have a final arrival time for this journey yet";
     }
@@ -804,12 +994,15 @@ function handleArrivalTime(commute, now, deps) {
   
   const explanation = `You'll arrive at **${arrivalTime}**. Total journey time: **${durationText}**.`;
   
+  // dataSource reflects ALL legs that contributed to this final arrival
+  // (Priority 4), not just leg 0.
+  const allLegIndices = commute.legs.map((_, i) => i);
   const card = {
     type: 'arrival',
     arriveAt: arrivalTime,
     totalMin: totalMin,
     departAt: metrics.firstDep ? formatTime(metrics.firstDep) : null,
-    dataSource: getDataSourceLabel(commute, deps)
+    dataSource: getDataSourceLabel(commute, deps, allLegIndices)
   };
   
   return {
@@ -823,18 +1016,23 @@ function handleArrivalTime(commute, now, deps) {
  * Handle transfer buffer questions
  */
 function handleTransferBuffer(commute, now, deps) {
-  const { calculateJourneyMetrics, ScheduleService, legStatus } = deps;
-  const metrics = calculateJourneyMetrics(commute, 0, now);
+  const { calculateJourneyMetrics } = deps;
+  
+  // Priority 1/2: use the rider's REAL current leg, never a hardcoded 0.
+  const realActiveLegIndex = resolveRealActiveLegIndex(commute, deps);
+  if (realActiveLegIndex > 0) {
+    return {
+      text: midJourneyUnavailableMessage(),
+      card: null,
+      suggestions: ["What time will I arrive?", "Help"]
+    };
+  }
+  
+  const metrics = calculateJourneyMetrics(commute, realActiveLegIndex, now);
   
   if (!metrics) {
-    const leg0 = commute.legs && commute.legs[0];
-    const leg0Status = leg0 && legStatus ? legStatus(leg0, now) : 'UNKNOWN';
-    const leg0Name = leg0 ? (ScheduleService.describeService(leg0.serviceId)?.operatorName || 'the first leg') : 'this commute';
-    const reasonText = leg0Status === 'UNAVAILABLE'
-      ? `${leg0Name}'s schedule is currently UNAVAILABLE`
-      : `I don't have a first-leg departure for this commute right now`;
     return {
-      text: `I can't calculate transfer timing because ${reasonText}.`,
+      text: `I can't calculate transfer timing because ${describeNoFirstLegData(commute, deps, now)}.`,
       card: null,
       suggestions: ["What time will I arrive?", "Help"]
     };
@@ -872,7 +1070,7 @@ function handleTransferBuffer(commute, now, deps) {
     departAt: metrics.secondDep ? formatTime(metrics.secondDep) : null,
     transferMin: transferMin,
     feasibility: feasibility,
-    dataSource: getDataSourceLabel(commute, deps)
+    dataSource: getDataSourceLabel(commute, deps, [0, 1])
   };
   
   return {
@@ -934,21 +1132,54 @@ function formatTime(date) {
 }
 
 /**
- * Get data source label for a commute
+ * Relative data-quality ranking, worst to best. Used to pick the single
+ * most conservative/least-certain status when a response involves more
+ * than one leg, so a badge never overstates data quality for the leg(s)
+ * actually being discussed (Priority 4).
  */
-function getDataSourceLabel(commute, deps) {
-  if (!commute || !commute.legs || !commute.legs[0]) return 'UNKNOWN';
+const STATUS_QUALITY_RANK = { 'UNAVAILABLE': 0, 'MOCK': 1, 'LOADING': 2, 'DEMO': 3, 'SCHEDULED': 4, 'LIVE': 5 };
+function worstStatus(statuses) {
+  let worst = null, worstRank = Infinity;
+  for (const s of statuses) {
+    const rank = Object.prototype.hasOwnProperty.call(STATUS_QUALITY_RANK, s) ? STATUS_QUALITY_RANK[s] : -1;
+    if (rank < worstRank) { worstRank = rank; worst = s; }
+  }
+  return worst || 'UNKNOWN';
+}
+
+/**
+ * Get the data source label for a commute, reflecting the SPECIFIC leg(s)
+ * a response is actually about -- not always leg 0 (Priority 4 fix for the
+ * Build 5 audit finding that a card about leg 1 could show leg 0's status).
+ * @param {object} commute
+ * @param {object} deps
+ * @param {number[]} [legIndices] - which leg(s) this response concerns.
+ *   Defaults to [0] for backward compatibility / commute-level contexts.
+ */
+function getDataSourceLabel(commute, deps, legIndices) {
+  if (!commute || !commute.legs || !commute.legs.length) return 'UNKNOWN';
   
   const { legStatus } = deps;
-  const status = legStatus(commute.legs[0], new Date());
+  const indices = Array.isArray(legIndices) && legIndices.length ? legIndices : [0];
+  const now = new Date();
+  const statuses = indices
+    .map(i => commute.legs[i])
+    .filter(Boolean)
+    .map(leg => legStatus(leg, now));
   
-  return status; // Returns LIVE, DEMO, SCHEDULED, MOCK, or UNAVAILABLE
+  if (!statuses.length) return 'UNKNOWN';
+  return worstStatus(statuses); // Returns LIVE, DEMO, SCHEDULED, MOCK, LOADING, or UNAVAILABLE
 }
 
 /**
  * Explain specifically which part of a two-leg journey's transfer timing is
  * missing, instead of a generic "can't calculate" message. Never invents a
- * number — only names which leg's status/data is the reason.
+ * number — only names which leg's status/data is the reason, and
+ * distinguishes a PERMANENT structural limitation (MOCK data has no
+ * modeled arrival times, ever) from a TRANSIENT one (UNAVAILABLE / simply
+ * not found yet) so the wording never implies the app is "just waiting for
+ * an update" when the real reason is that the data was never modeled
+ * (Priority 3).
  */
 function describeMissingTransferData(commute, metrics, deps) {
   const { legStatus, ScheduleService } = deps;
@@ -960,11 +1191,17 @@ function describeMissingTransferData(commute, metrics, deps) {
   const leg0Name = ScheduleService.describeService(leg0.serviceId)?.operatorName || 'the first leg';
   
   if (!metrics || !metrics.firstArr) {
+    if (leg0Status === 'MOCK') {
+      return `${leg0Name} uses illustrative MOCK data, which doesn't include arrival times, so I can't calculate a transfer at the destination station. This isn't a temporary gap — MOCK legs never have this information.`;
+    }
     return leg0Status === 'UNAVAILABLE'
       ? `${leg0Name}'s schedule is currently UNAVAILABLE, so I don't have an arrival time at the transfer station.`
       : `I don't have an arrival time for ${leg0Name} at the transfer station yet.`;
   }
   if (!metrics.secondDep) {
+    if (leg1Status === 'MOCK') {
+      return `${leg1Name} uses illustrative MOCK data, so I can't find a connecting departure with the detail needed here. This isn't a temporary gap.`;
+    }
     return leg1Status === 'UNAVAILABLE'
       ? `${leg1Name}'s schedule is currently UNAVAILABLE, so I can't find a connecting departure.`
       : `I don't have a connecting ${leg1Name} departure time yet.`;

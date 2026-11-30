@@ -398,6 +398,16 @@ console.log('\nScenario 9: Correction Suggestion End-to-End ("Actually, I missed
   
   check('Overrides the time-based guess using the stated operator', response.text.includes('8:17 AM'));
   check('Does not re-ask the clarification question', !response.text.toLowerCase().includes('which one'));
+  
+  // Build 5 recovery regression: PATH is the LAST leg of this 2-leg commute,
+  // so a 10-minute-late PATH train (8:17 -> 8:27) must produce a SANE
+  // ~10-minute arrival delay (8:35 -> 8:45), NOT a hardcoded re-search of
+  // the same leg producing a nonsensical, much-larger number. This is the
+  // exact bug reproduced and fixed in the Build 5 full system audit.
+  check('Departure delay is the sane, correct 10 minutes', response.card && response.card.departureDelay === 10);
+  check('Arrival delay is sane (10 min), not a nonsensical multiple', response.card && response.card.arrivalDelay === 10);
+  check('Updated arrival is PATH\'s own arrival time (8:45 AM), not a bogus re-search result', response.card && response.card.updatedArrival === '8:45 AM');
+  check('dataSource reflects the PATH leg actually discussed, not leg 0', response.card && response.card.dataSource === 'DEMO');
 }
 
 // SCENARIO 10: Confirmed boarding progress takes priority over proximity

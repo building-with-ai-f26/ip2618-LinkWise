@@ -2303,6 +2303,20 @@ function renderCard(card) {
       </div>` : ''}
       ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
     `;
+  } else if (card.type === 'next-commute') {
+    cardEl.innerHTML = `
+      ${card.name ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Commute</span>
+        <span class="copilot-card-value">${card.name}</span>
+      </div>` : ''}
+      ${card.boardAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Boards</span>
+        <span class="copilot-card-value">${card.boardAt}${card.dayLabel ? ' · ' + card.dayLabel : ''}</span>
+      </div>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+    `;
   }
 
   return cardEl;
