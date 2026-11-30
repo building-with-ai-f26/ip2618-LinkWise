@@ -364,6 +364,90 @@ console.log('\\nNatural Variations:');
 }
 
 // ===========================================================================
+// DASHBOARD/CHAT CORRECTNESS REGRESSION TESTS
+// (Build 5 priority-3 fixes: must agree with dashboard, no fabricated data,
+// zero-minute transfer is not mistaken for missing data)
+// ===========================================================================
+
+console.log('\nDashboard Agreement -- comfortable/tight flags:');
+{
+  const depsComfortable = Object.assign({}, mockDeps, {
+    calculateJourneyMetrics: function() {
+      return {
+        firstArr: new Date('2026-01-01T08:00:00'),
+        secondDep: new Date('2026-01-01T08:08:00'),
+        transferMin: 8,
+        transferStation: 'Hoboken',
+        comfortable: true,
+        tight: false
+      };
+    }
+  });
+  const r1 = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, new Date(), depsComfortable);
+  check('Agrees with dashboard: comfortable=true -> comfortable wording', r1.text.toLowerCase().includes('comfortable'));
+  check('Card feasibility reflects comfortable', r1.card && r1.card.feasibility === 'Yes, comfortable');
+  
+  const depsTight = Object.assign({}, mockDeps, {
+    calculateJourneyMetrics: function() {
+      return {
+        firstArr: new Date('2026-01-01T08:00:00'),
+        secondDep: new Date('2026-01-01T08:05:00'),
+        transferMin: 5,
+        transferStation: 'Hoboken',
+        comfortable: false,
+        tight: true
+      };
+    }
+  });
+  const r2 = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, new Date(), depsTight);
+  check('Agrees with dashboard: tight=true -> tight wording', r2.text.toLowerCase().includes('tight'));
+  check('Card feasibility reflects tight', r2.card && r2.card.feasibility === 'Yes, but tight');
+}
+
+console.log('\nZero-Minute Transfer Is Not Treated As Missing Data:');
+{
+  const depsZero = Object.assign({}, mockDeps, {
+    calculateJourneyMetrics: function() {
+      return {
+        firstArr: new Date('2026-01-01T08:00:00'),
+        secondDep: new Date('2026-01-01T08:00:00'),
+        transferMin: 0,
+        transferStation: 'Hoboken',
+        comfortable: false,
+        tight: false
+      };
+    }
+  });
+  const r = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, new Date(), depsZero);
+  check('A 0-minute transfer still returns a real answer, not missing data', r.card !== null && r.card.transferMin === 0);
+  check('Does not claim data is incomplete', !r.text.toLowerCase().includes("don't have complete"));
+}
+
+console.log('\nSpecific Missing-Data Explanations:');
+{
+  const depsNoSecondLeg = Object.assign({}, mockDeps, {
+    legStatus: function(leg) { return leg.serviceId === 'scheduled_path' ? 'UNAVAILABLE' : 'DEMO'; },
+    calculateJourneyMetrics: function() {
+      return { firstArr: new Date('2026-01-01T08:00:00'), secondDep: null, transferMin: null, transferStation: null };
+    }
+  });
+  const r = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, new Date(), depsNoSecondLeg);
+  check('Names the specific leg/operator that is missing', r.text.includes('UNAVAILABLE') || r.text.toLowerCase().includes('second leg') || r.text.toLowerCase().includes('path'));
+  check('Does not fabricate a transfer time', !r.card);
+}
+
+console.log('\nNo Fabricated Trains When Schedule Is Empty:');
+{
+  const depsEmpty = Object.assign({}, mockDeps, {
+    ScheduleService: Object.assign({}, mockScheduleService, { upcomingDepartures: function() { return []; } }),
+    commutePlan: function() { return { feasible: true, board: new Date('2026-01-01T08:00:00') }; }
+  });
+  const r = generateResponse({ intent: 'missed_train' }, mockCommuteSingleLeg, new Date(), depsEmpty);
+  check('No card fabricated when schedule is empty', !r.card);
+  check('Explains the absence honestly', r.text.toLowerCase().includes("can't find"));
+}
+
+// ===========================================================================
 // SUMMARY
 // ===========================================================================
 

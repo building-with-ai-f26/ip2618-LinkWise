@@ -1,8 +1,11 @@
 /**
  * Context-Aware Missed Train Inference Tests
- * 
- * Tests the new smart inference logic that determines which commute
- * and leg was missed based on saved data, current time, and recurrence.
+ *
+ * Tests the copilot's context resolution logic: commute selection always
+ * delegates to the SAME `suggestCommuteId` function the dashboard uses
+ * (never a separate parallel algorithm), and leg selection uses, in
+ * priority order: (1) explicit operator name in the rider's text, (2)
+ * confirmed boarding progress, (3) time-proximity inference.
  */
 
 const { generateResponse, parseIntent } = require('../docs/app/connection_copilot.js');
@@ -25,29 +28,27 @@ function check(description, condition) {
 }
 
 // ===========================================================================
-// MOCK DATA
+// MOCK DATA — uses the REAL app data model field name `recurringDays`
+// (array of day-of-week numbers, 0=Sunday..6=Saturday), matching
+// docs/app/app.js, NOT an invented `recurrence` field.
 // ===========================================================================
 
-// Morning commute: Port Imperial → Hoboken → 33rd Street
-// Recurrence: Monday-Friday
-// Planned departure: 7:56 AM
+// Morning commute: Port Imperial → Hoboken → 33rd Street, Mon-Fri, 7:56 AM
 const morningCommute = {
   id: 'cmt_morning',
   name: 'Morning to Work',
-  recurrence: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+  recurringDays: [1, 2, 3, 4, 5],
   legs: [
     { serviceId: 'demo_hblr', station: 'Port Imperial' },
     { serviceId: 'demo_path', station: 'Hoboken' }
   ]
 };
 
-// Evening commute: 33rd Street → Hoboken → Port Imperial
-// Recurrence: Monday-Friday
-// Planned departure: 5:30 PM
+// Evening commute: 33rd Street → Hoboken → Port Imperial, Mon-Fri, 5:30 PM
 const eveningCommute = {
   id: 'cmt_evening',
   name: 'Evening Home',
-  recurrence: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+  recurringDays: [1, 2, 3, 4, 5],
   legs: [
     { serviceId: 'demo_path_reverse', station: '33rd Street' },
     { serviceId: 'demo_hblr_reverse', station: 'Hoboken' }
@@ -55,11 +56,10 @@ const eveningCommute = {
 };
 
 // Weekend commute: Saturday brunch
-// Recurrence: Saturday
 const weekendCommute = {
   id: 'cmt_weekend',
   name: 'Saturday Brunch',
-  recurrence: ['saturday'],
+  recurringDays: [6],
   legs: [
     { serviceId: 'demo_hblr', station: 'Port Imperial' }
   ]
@@ -67,12 +67,7 @@ const weekendCommute = {
 
 // Mock ScheduleService
 const mockScheduleService = {
-  upcomingDepartures: (serviceId, boardTime, options) => {
-    const bt = new Date(boardTime);
-    const hour = bt.getHours();
-    const min = bt.getMinutes();
-    
-    // Mock morning HBLR departures
+  upcomingDepartures: (serviceId, boardTime) => {
     if (serviceId === 'demo_hblr') {
       return [
         { when: new Date('2026-12-01T07:56:00'), arr: new Date('2026-12-01T08:08:00'), headsign: 'Hoboken' },
@@ -80,8 +75,6 @@ const mockScheduleService = {
         { when: new Date('2026-12-01T08:16:00'), arr: new Date('2026-12-01T08:28:00'), headsign: 'Hoboken' }
       ].filter(d => d.when >= boardTime);
     }
-    
-    // Mock morning PATH departures
     if (serviceId === 'demo_path') {
       return [
         { when: new Date('2026-12-01T08:17:00'), arr: new Date('2026-12-01T08:35:00'), headsign: '33rd Street' },
@@ -89,8 +82,6 @@ const mockScheduleService = {
         { when: new Date('2026-12-01T08:37:00'), arr: new Date('2026-12-01T08:55:00'), headsign: '33rd Street' }
       ].filter(d => d.when >= boardTime);
     }
-    
-    // Mock evening PATH reverse
     if (serviceId === 'demo_path_reverse') {
       return [
         { when: new Date('2026-12-01T17:30:00'), arr: new Date('2026-12-01T17:48:00'), headsign: 'Hoboken' },
@@ -98,8 +89,6 @@ const mockScheduleService = {
         { when: new Date('2026-12-01T17:50:00'), arr: new Date('2026-12-01T18:08:00'), headsign: 'Hoboken' }
       ].filter(d => d.when >= boardTime);
     }
-    
-    // Mock evening HBLR reverse
     if (serviceId === 'demo_hblr_reverse') {
       return [
         { when: new Date('2026-12-01T17:55:00'), arr: new Date('2026-12-01T18:07:00'), headsign: 'Port Imperial' },
@@ -107,10 +96,8 @@ const mockScheduleService = {
         { when: new Date('2026-12-01T18:15:00'), arr: new Date('2026-12-01T18:27:00'), headsign: 'Port Imperial' }
       ].filter(d => d.when >= boardTime);
     }
-    
     return [];
   },
-  
   describeService: (serviceId) => {
     const services = {
       'demo_hblr': { operatorName: 'HBLR', originName: 'Port Imperial', destinationName: 'Hoboken' },
@@ -122,60 +109,52 @@ const mockScheduleService = {
   }
 };
 
-// Mock calculateJourneyMetrics
-function mockCalculateJourneyMetrics(commute, legIndex, now) {
+function mockCalculateJourneyMetrics(commute) {
   if (commute.id === 'cmt_morning') {
-    return {
-      firstDep: new Date('2026-12-01T07:56:00'),
-      secondDep: new Date('2026-12-01T08:17:00'),
-      finalArr: new Date('2026-12-01T08:35:00'),
-      totalMin: 39
-    };
+    return { firstDep: new Date('2026-12-01T07:56:00'), secondDep: new Date('2026-12-01T08:17:00'), finalArr: new Date('2026-12-01T08:35:00'), totalMin: 39 };
   }
   if (commute.id === 'cmt_evening') {
-    return {
-      firstDep: new Date('2026-12-01T17:30:00'),
-      secondDep: new Date('2026-12-01T17:55:00'),
-      finalArr: new Date('2026-12-01T18:07:00'),
-      totalMin: 37
-    };
+    return { firstDep: new Date('2026-12-01T17:30:00'), secondDep: new Date('2026-12-01T17:55:00'), finalArr: new Date('2026-12-01T18:07:00'), totalMin: 37 };
+  }
+  if (commute.id === 'cmt_ambiguous') {
+    return { firstDep: new Date('2026-12-01T07:56:00'), secondDep: new Date('2026-12-01T08:17:00'), finalArr: new Date('2026-12-01T08:35:00'), totalMin: 39 };
   }
   if (commute.id === 'cmt_weekend') {
-    return {
-      firstDep: new Date('2026-12-06T10:30:00'), // Saturday
-      finalArr: new Date('2026-12-06T10:42:00'),
-      totalMin: 12
-    };
+    return { firstDep: new Date('2026-12-06T10:30:00'), finalArr: new Date('2026-12-06T10:42:00'), totalMin: 12 };
   }
   return null;
 }
 
-// Mock commutePlan
-function mockCommutePlan(commute, now) {
-  if (commute.id === 'cmt_morning') {
-    return { feasible: true, board: new Date('2026-12-01T07:56:00') };
-  }
-  if (commute.id === 'cmt_evening') {
-    return { feasible: true, board: new Date('2026-12-01T17:30:00') };
-  }
-  if (commute.id === 'cmt_weekend') {
-    return { feasible: true, board: new Date('2026-12-06T10:30:00') };
-  }
+function mockCommutePlan(commute) {
+  if (commute.id === 'cmt_morning' || commute.id === 'cmt_ambiguous') return { feasible: true, board: new Date('2026-12-01T07:56:00') };
+  if (commute.id === 'cmt_evening') return { feasible: true, board: new Date('2026-12-01T17:30:00') };
+  if (commute.id === 'cmt_weekend') return { feasible: true, board: new Date('2026-12-06T10:30:00') };
   return { feasible: false };
 }
 
-// Mock selectLegDepartures
 function mockSelectLegDepartures(commute, legIndex, now) {
-  return {
-    deps: mockScheduleService.upcomingDepartures(commute.legs[legIndex].serviceId, now, {}),
-    transfer: null,
-    plan: null
-  };
+  return { deps: mockScheduleService.upcomingDepartures(commute.legs[legIndex].serviceId, now), transfer: null, plan: null };
 }
 
-// Mock legStatus
-function mockLegStatus(leg, now) {
-  return 'DEMO';
+function mockLegStatus() { return 'DEMO'; }
+
+/**
+ * Mock of the DASHBOARD's own `suggestCommuteId` (app.js). Mirrors its real
+ * behavior closely enough for tests: pick whichever candidate commute is
+ * feasible "today" and soonest; a commute not in `candidates` is never
+ * selected (so tests control exactly what the "dashboard" would show).
+ */
+function makeMockSuggestCommuteId(candidates) {
+  return function suggestCommuteId(now) {
+    let best = null;
+    for (const c of candidates) {
+      const plan = mockCommutePlan(c, now);
+      if (!plan.feasible) continue;
+      const msAway = Math.abs(plan.board - now);
+      if (!best || msAway < best.msAway) best = { id: c.id, msAway };
+    }
+    return best ? best.id : (candidates[0] ? candidates[0].id : null);
+  };
 }
 
 // ===========================================================================
@@ -184,8 +163,8 @@ function mockLegStatus(leg, now) {
 
 console.log('\n=== Context-Aware Inference Tests (Build 5) ===\n');
 
-// SCENARIO 1: Single commute scheduled today, high confidence
-console.log('Scenario 1: Single Commute Today (Monday Morning)');
+// SCENARIO 1: Commute selection delegates to suggestCommuteId (morning)
+console.log('Scenario 1: Commute Selection Matches Dashboard (Monday Morning)');
 {
   const mockDeps = {
     calculateJourneyMetrics: mockCalculateJourneyMetrics,
@@ -193,13 +172,12 @@ console.log('Scenario 1: Single Commute Today (Monday Morning)');
     ScheduleService: mockScheduleService,
     commutePlan: mockCommutePlan,
     selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
+    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([morningCommute, eveningCommute])
   };
   
-  // Monday 8:00 AM - just missed the 7:56 AM HBLR
-  const now = new Date('2026-12-01T08:00:00'); // Monday
-  const parsed = { intent: 'missed_train' };
-  const response = generateResponse(parsed, null, now, mockDeps); // No explicit commute
+  const now = new Date('2026-12-01T08:00:00'); // Monday, just after 7:56 AM
+  const response = generateResponse({ intent: 'missed_train' }, null, now, mockDeps);
   
   check('Auto-resolves to morning commute', response.text.includes('7:56 AM'));
   check('Identifies HBLR leg', response.text.toLowerCase().includes('hblr'));
@@ -210,8 +188,8 @@ console.log('Scenario 1: Single Commute Today (Monday Morning)');
   check('Provides correction suggestions', response.suggestions && response.suggestions.length > 0);
 }
 
-// SCENARIO 2: Multiple commutes today, time-of-day inference
-console.log('\nScenario 2: Multiple Commutes Today (Monday Evening)');
+// SCENARIO 2: Commute selection matches dashboard's pick at evening time
+console.log('\nScenario 2: Commute Selection Matches Dashboard (Monday Evening)');
 {
   const mockDeps = {
     calculateJourneyMetrics: mockCalculateJourneyMetrics,
@@ -219,20 +197,14 @@ console.log('\nScenario 2: Multiple Commutes Today (Monday Evening)');
     ScheduleService: mockScheduleService,
     commutePlan: mockCommutePlan,
     selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
+    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([morningCommute, eveningCommute])
   };
   
-  // Monday 5:35 PM - just missed the 5:30 PM PATH
-  const now = new Date('2026-12-01T17:35:00'); // Monday evening
-  const parsed = { intent: 'missed_train' };
-  const response = generateResponse(parsed, null, now, mockDeps);
+  const now = new Date('2026-12-01T17:35:00'); // Monday, just after 5:30 PM
+  const response = generateResponse({ intent: 'missed_train' }, null, now, mockDeps);
   
-  // Debug: print response if failing
-  if (!response.text.includes('5:30 PM') || !response.text.includes('5:40 PM')) {
-    console.log('    DEBUG - Response:', response.text);
-  }
-  
-  check('Auto-resolves to evening commute', response.text.includes('5:30 PM'));
+  check('Auto-resolves to evening commute (same pick dashboard would make)', response.text.includes('5:30 PM'));
   check('Identifies PATH leg', response.text.toLowerCase().includes('path'));
   check('Shows 33rd Street', response.text.includes('33rd Street'));
   check('Calculates next departure', response.text.includes('5:40 PM'));
@@ -247,13 +219,12 @@ console.log('\nScenario 3: Weekend (Sunday) - Weekday-Only Scope');
     ScheduleService: mockScheduleService,
     commutePlan: mockCommutePlan,
     selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
+    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([morningCommute, eveningCommute, weekendCommute])
   };
   
-  // Sunday 10:00 AM - weekday-only scope
   const now = new Date('2026-12-06T10:00:00'); // Sunday
-  const parsed = { intent: 'missed_train' };
-  const response = generateResponse(parsed, null, now, mockDeps);
+  const response = generateResponse({ intent: 'missed_train' }, null, now, mockDeps);
   
   check('Explains weekday-only scope', response.text.includes('Monday') && response.text.includes('Friday'));
   check('Provides help suggestion', response.suggestions && response.suggestions.includes('Help'));
@@ -269,21 +240,21 @@ console.log('\nScenario 4: Weekend (Saturday) - Weekday-Only Scope');
     ScheduleService: mockScheduleService,
     commutePlan: mockCommutePlan,
     selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
+    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([morningCommute, eveningCommute, weekendCommute])
   };
   
-  // Saturday 10:35 AM - weekday-only scope
   const now = new Date('2026-12-05T10:35:00'); // Saturday
-  const parsed = { intent: 'missed_train' };
-  const response = generateResponse(parsed, null, now, mockDeps);
+  const response = generateResponse({ intent: 'missed_train' }, null, now, mockDeps);
   
   check('Explains weekday-only scope', response.text.includes('Monday') && response.text.includes('Friday'));
   check('Provides help suggestion', response.suggestions && response.suggestions.includes('Help'));
   check('No card for unsupported weekend', !response.card);
+  check('Saved weekend commute is untouched (still in getSavedCommutes)', mockDeps.getSavedCommutes().some(c => c.id === 'cmt_weekend'));
 }
 
-// SCENARIO 5: Explicit commute provided (overrides inference)
-console.log('\nScenario 5: Explicit Commute Provided');
+// SCENARIO 5: Explicit active commute always wins (dashboard/chat agreement)
+console.log('\nScenario 5: Explicit Active Commute Always Wins');
 {
   const mockDeps = {
     calculateJourneyMetrics: mockCalculateJourneyMetrics,
@@ -291,51 +262,63 @@ console.log('\nScenario 5: Explicit Commute Provided');
     ScheduleService: mockScheduleService,
     commutePlan: mockCommutePlan,
     selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
+    // suggestCommuteId would pick the EVENING commute at this time, but an
+    // explicit active commute (morning) must still win -- this proves the
+    // chat never silently swaps away from what the dashboard has open.
+    getSavedCommutes: () => [morningCommute, eveningCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([morningCommute, eveningCommute])
   };
   
-  // Monday morning, explicitly pass morning commute (even if inference would work)
-  const now = new Date('2026-12-01T08:00:00');
-  const parsed = { intent: 'missed_train' };
-  const response = generateResponse(parsed, morningCommute, now, mockDeps); // Explicit
+  const now = new Date('2026-12-01T17:35:00'); // Evening time, but dashboard has morning commute open
+  const response = generateResponse({ intent: 'missed_train' }, morningCommute, now, mockDeps);
   
-  check('Uses explicit commute', response.text.includes('7:56 AM') || response.text.toLowerCase().includes('port imperial'));
+  // The evening commute's distinctive planned departure (5:30 PM) must never
+  // appear -- proving the explicitly active (morning) commute was used, not
+  // whatever suggestCommuteId would have picked for this time of day.
+  check('Uses the explicitly active commute, not suggestCommuteId\'s pick', !response.text.includes('5:30 PM'));
+  check('Resolves to one of the morning commute\'s own legs', response.text.includes('7:56 AM') || response.text.includes('8:17 AM'));
   check('Returns card', response.card !== null);
 }
 
-// SCENARIO 6: Multi-leg low confidence (ask clarification)
+// SCENARIO 6: Low confidence ambiguous leg -> clarification
+// Uses a commute whose two legs depart only 4 minutes apart, so shortly
+// after both have passed, their proximity scores are guaranteed to differ
+// by less than the 10-minute confidence threshold -- a genuinely ambiguous
+// case, unlike legs 21+ minutes apart which are never actually ambiguous.
 console.log('\nScenario 6: Low Confidence Ambiguous Leg');
 {
-  // Create a commute where both legs are very close in time
-  const ambiguousCommute = {
-    id: 'cmt_ambiguous',
-    name: 'Ambiguous',
-    recurrence: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+  const closeLegsCommute = {
+    id: 'cmt_close_legs',
+    name: 'Close Legs',
+    recurringDays: [1, 2, 3, 4, 5],
     legs: [
       { serviceId: 'demo_hblr', station: 'Port Imperial' },
       { serviceId: 'demo_path', station: 'Hoboken' }
     ]
   };
   
-  const mockDeps = {
-    calculateJourneyMetrics: mockCalculateJourneyMetrics,
+  const closeDeps = {
+    calculateJourneyMetrics: () => ({
+      firstDep: new Date('2026-12-01T08:10:00'),
+      secondDep: new Date('2026-12-01T08:14:00'), // only 4 min after leg 0
+      finalArr: new Date('2026-12-01T08:30:00')
+    }),
     legStatus: mockLegStatus,
     ScheduleService: mockScheduleService,
-    commutePlan: mockCommutePlan,
+    commutePlan: () => ({ feasible: true, board: new Date('2026-12-01T08:10:00') }),
     selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => [ambiguousCommute]
+    getSavedCommutes: () => [closeLegsCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([closeLegsCommute])
   };
   
-  // Right between first and second leg departures
-  const now = new Date('2026-12-01T08:12:00'); // Between 8:08 arrival and 8:17 PATH
-  const parsed = { intent: 'missed_train' };
-  const response = generateResponse(parsed, null, now, mockDeps);
+  // 8:16 -- leg 0 missed 6 min ago (score 6), leg 1 missed 2 min ago (score
+  // 2); difference of 4 is below the low-confidence threshold of 10.
+  const now = new Date('2026-12-01T08:16:00');
+  const response = generateResponse({ intent: 'missed_train' }, null, now, closeDeps);
   
-  // Should either infer with assumption or ask clarification
-  const hasAssumption = response.text.toLowerCase().includes('assuming');
   const asksClarification = response.text.toLowerCase().includes('which');
-  
-  check('Either assumes or asks clarification', hasAssumption || asksClarification);
+  check('Asks for clarification rather than guessing', asksClarification);
+  check('No card for an unresolved ambiguous question', !response.card);
   check('Provides suggestions', response.suggestions && response.suggestions.length > 0);
 }
 
@@ -348,39 +331,54 @@ console.log('\nScenario 7: No Saved Commutes');
     ScheduleService: mockScheduleService,
     commutePlan: mockCommutePlan,
     selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => []
+    getSavedCommutes: () => [],
+    suggestCommuteId: makeMockSuggestCommuteId([])
   };
   
   const now = new Date('2026-12-01T08:00:00');
-  const parsed = { intent: 'missed_train' };
-  const response = generateResponse(parsed, null, now, mockDeps);
+  const response = generateResponse({ intent: 'missed_train' }, null, now, mockDeps);
   
   check('Explains no saved commutes', response.text.toLowerCase().includes('saved commute'));
   check('No card', !response.card);
 }
 
-// SCENARIO 8: Correction handling (suggested questions work)
-console.log('\nScenario 8: Correction Suggestions Work');
+// SCENARIO 8: Explicit text match resolves directly, no clarification needed
+console.log('\nScenario 8: Explicit Text Match ("I missed my PATH")');
 {
+  const ambiguousCommute = {
+    id: 'cmt_ambiguous',
+    name: 'Ambiguous',
+    recurringDays: [1, 2, 3, 4, 5],
+    legs: [
+      { serviceId: 'demo_hblr', station: 'Port Imperial' },
+      { serviceId: 'demo_path', station: 'Hoboken' }
+    ]
+  };
+  
   const mockDeps = {
     calculateJourneyMetrics: mockCalculateJourneyMetrics,
     legStatus: mockLegStatus,
     ScheduleService: mockScheduleService,
     commutePlan: mockCommutePlan,
     selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => [morningCommute]
+    getSavedCommutes: () => [ambiguousCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([ambiguousCommute])
   };
   
-  const now = new Date('2026-12-01T08:00:00');
-  const parsed = { intent: 'missed_train' };
+  // Same ambiguous timing as Scenario 6, but this time the rider names the
+  // leg explicitly -- should resolve directly to PATH (leg 1), no question.
+  const now = new Date('2026-12-01T08:12:00');
+  const parsed = parseIntent('Actually, I missed my PATH');
   const response = generateResponse(parsed, null, now, mockDeps);
   
-  check('Provides correction suggestions for multi-leg', 
-    !response.suggestions || response.suggestions.some(s => s.toLowerCase().includes('actually')));
+  check('Resolves directly without asking', !response.text.toLowerCase().includes('which one'));
+  check('Uses stated confidence phrasing ("Got it")', response.text.toLowerCase().includes('got it'));
+  check('Resolved to the PATH leg specifically', response.text.includes('8:17 AM') || response.card?.station === 'Hoboken');
+  check('Returns a card', response.card && response.card.type === 'missed-train');
 }
 
-// SCENARIO 9: Proximity scoring (recently passed > future > far past)
-console.log('\nScenario 9: Proximity Scoring');
+// SCENARIO 9: Explicit text match also works for an explicitly active commute
+console.log('\nScenario 9: Correction Suggestion End-to-End ("Actually, I missed my PATH")');
 {
   const mockDeps = {
     calculateJourneyMetrics: mockCalculateJourneyMetrics,
@@ -388,43 +386,68 @@ console.log('\nScenario 9: Proximity Scoring');
     ScheduleService: mockScheduleService,
     commutePlan: mockCommutePlan,
     selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => [morningCommute]
+    getSavedCommutes: () => [morningCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([morningCommute])
   };
   
-  // 5 minutes after 7:56 departure - recently missed
-  const now1 = new Date('2026-12-01T08:01:00');
+  const now = new Date('2026-12-01T08:00:00'); // Would normally auto-infer HBLR (leg 0)
+  const parsed = parseIntent('Actually, I missed my PATH');
+  // Simulates clicking the suggested correction with the SAME active commute
+  // the dashboard has open (morningCommute), exactly as app.js would pass it.
+  const response = generateResponse(parsed, morningCommute, now, mockDeps);
+  
+  check('Overrides the time-based guess using the stated operator', response.text.includes('8:17 AM'));
+  check('Does not re-ask the clarification question', !response.text.toLowerCase().includes('which one'));
+}
+
+// SCENARIO 10: Confirmed boarding progress takes priority over proximity
+console.log('\nScenario 10: Confirmed Boarding Progress');
+{
+  const mockDeps = {
+    calculateJourneyMetrics: mockCalculateJourneyMetrics,
+    legStatus: mockLegStatus,
+    ScheduleService: mockScheduleService,
+    commutePlan: mockCommutePlan,
+    selectLegDepartures: mockSelectLegDepartures,
+    getSavedCommutes: () => [morningCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([morningCommute]),
+    // Rider already tapped "I'm on this train -> Next leg" for leg 0, and is
+    // now on leg 1 (the PATH leg) without having confirmed boarding it yet.
+    activeCommuteId: 'cmt_morning',
+    activeLegIndex: 1,
+    legBoarded: [{ when: new Date('2026-12-01T07:56:00'), arr: new Date('2026-12-01T08:08:00') }]
+  };
+  
+  // Time proximity alone would suggest leg 0 (HBLR) was just missed, but
+  // boarding progress proves the rider already caught it and is on leg 1.
+  const now = new Date('2026-12-01T08:00:00');
+  const response = generateResponse({ intent: 'missed_train' }, morningCommute, now, mockDeps);
+  
+  check('Uses boarding progress, not raw proximity', response.text.includes('8:17 AM'));
+  check('Uses stated confidence phrasing ("Got it")', response.text.toLowerCase().includes('got it'));
+}
+
+// SCENARIO 11: Proximity fallback still works when no stronger signal exists
+console.log('\nScenario 11: Proximity Fallback (No Text Match, No Boarding Progress)');
+{
+  const mockDeps = {
+    calculateJourneyMetrics: mockCalculateJourneyMetrics,
+    legStatus: mockLegStatus,
+    ScheduleService: mockScheduleService,
+    commutePlan: mockCommutePlan,
+    selectLegDepartures: mockSelectLegDepartures,
+    getSavedCommutes: () => [morningCommute],
+    suggestCommuteId: makeMockSuggestCommuteId([morningCommute])
+  };
+  
+  const now1 = new Date('2026-12-01T08:01:00'); // just after 7:56 AM
   const response1 = generateResponse({ intent: 'missed_train' }, null, now1, mockDeps);
   
-  // 2 hours after - far past
-  const now2 = new Date('2026-12-01T10:00:00');
+  const now2 = new Date('2026-12-01T10:00:00'); // far past
   const response2 = generateResponse({ intent: 'missed_train' }, null, now2, mockDeps);
   
   check('Recently missed shows the right train', response1.text.includes('7:56 AM'));
-  check('Far past still identifies commute', response2.text.length > 0); // Should handle gracefully
-}
-
-// SCENARIO 10: Recurrence Pattern Matching (Weekday-Only Scope)
-console.log('\nScenario 10: Recurrence Pattern Matching (Weekday-Only Scope)');
-{
-  const mockDeps = {
-    calculateJourneyMetrics: mockCalculateJourneyMetrics,
-    legStatus: mockLegStatus,
-    ScheduleService: mockScheduleService,
-    commutePlan: mockCommutePlan,
-    selectLegDepartures: mockSelectLegDepartures,
-    getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
-  };
-  
-  // Weekday - should auto-resolve
-  const monday = new Date('2026-12-01T08:00:00'); // Monday
-  const response1 = generateResponse({ intent: 'missed_train' }, null, monday, mockDeps);
-  
-  // Weekend - should explain weekday-only scope
-  const saturday = new Date('2026-12-05T10:35:00'); // Saturday
-  const response2 = generateResponse({ intent: 'missed_train' }, null, saturday, mockDeps);
-  
-  check('Weekday resolves to weekday commute', response1.text.includes('7:56 AM') || response1.text.includes('Port Imperial'));
-  check('Weekend explains weekday-only scope', response2.text.includes('Monday') && response2.text.includes('Friday'));
+  check('Far past still identifies commute gracefully', response2.text.length > 0);
 }
 
 console.log('\n============================================================');

@@ -14,40 +14,23 @@
  */
 
 // ===========================================================================
-// TIME & RECURRENCE UTILITIES
+// TIME UTILITIES
 // ===========================================================================
 
 /**
- * Get day of week name for a date (0=Sunday, 1=Monday, etc.)
+ * Check if today is a weekday (Mon-Fri). Product scope: the copilot's
+ * automatic commute/leg inference only covers Monday-Friday journeys.
  */
-function getDayName(date) {
-  const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-  return days[date.getDay()];
+function isWeekday(date) {
+  const day = date.getDay();
+  return day >= 1 && day <= 5; // 1=Monday, 5=Friday
 }
 
 /**
- * Check if a commute is scheduled for today
- */
-function isScheduledToday(commute, now) {
-  if (!commute || !commute.recurrence) return false;
-  const today = getDayName(now);
-  return commute.recurrence.includes(today);
-}
-
-/**
- * Categorize time of day (for distinguishing morning vs evening commutes)
- */
-function getTimeCategory(date) {
-  const hour = date.getHours();
-  if (hour >= 5 && hour < 12) return 'morning';
-  if (hour >= 12 && hour < 17) return 'afternoon';
-  if (hour >= 17 && hour < 22) return 'evening';
-  return 'night';
-}
-
-/**
- * Calculate proximity score for a departure time relative to now
- * Returns a score where lower = more likely to be the missed train
+ * Calculate proximity score for a departure time relative to now.
+ * Returns a score where lower = more likely to be the missed train.
+ * Used only as a fallback when there is no explicit text match and no
+ * confirmed boarding-progress signal to rely on.
  */
 function calculateProximityScore(departureTime, now) {
   const diffMs = departureTime - now;
@@ -73,109 +56,129 @@ function calculateProximityScore(departureTime, now) {
 }
 
 // ===========================================================================
-// CONTEXT-AWARE COMMUTE RESOLUTION
+// CONTEXT-AWARE COMMUTE & LEG RESOLUTION
+//
+// Design goal: the copilot must NEVER maintain its own separate notion of
+// "which commute is relevant right now" — that would risk disagreeing with
+// whatever the dashboard is showing. Commute selection always delegates to
+// the SAME `suggestCommuteId(now)` function the dashboard itself uses (which
+// is already the tested, authoritative weekday-recurrence + local-time
+// engine via `commutePlan()`). This module only adds LEG-level inference
+// (which leg of the chosen commute was most likely missed), which the
+// dashboard does not need to do on its own.
 // ===========================================================================
 
 /**
- * Check if today is a weekday (Mon-Fri)
+ * Get the scheduled departure Date for one leg of a commute, using the exact
+ * same functions the dashboard uses (commutePlan for leg 0, the shared
+ * calculateJourneyMetrics for leg 1). Returns null if unavailable — never
+ * invents a time.
  */
-function isWeekday(date) {
-  const day = date.getDay();
-  return day >= 1 && day <= 5; // 1=Monday, 5=Friday
-}
-
-/**
- * Resolve relevant commutes from saved data based on current day/time
- * SCOPE: Monday-Friday only for MVP
- */
-function resolveRelevantCommutes(now, deps) {
-  const { getSavedCommutes } = deps;
-  
-  if (!getSavedCommutes) {
-    return [];
-  }
-  
-  // MVP scope: weekdays only
-  if (!isWeekday(now)) {
-    return [];
-  }
-  
-  const allCommutes = getSavedCommutes();
-  if (!allCommutes || allCommutes.length === 0) {
-    return [];
-  }
-  
-  // Filter to commutes scheduled for today
-  const todaysCommutes = allCommutes.filter(c => isScheduledToday(c, now));
-  
-  return todaysCommutes;
-}
-
-/**
- * Infer which leg of a multi-leg commute was most likely missed
- * Returns { legIndex, confidence, departure } or null
- */
-function inferMissedLeg(commute, now, deps) {
-  const { ScheduleService, commutePlan } = deps;
-  
-  if (!commute || !commute.legs || commute.legs.length === 0) {
-    return null;
-  }
-  
-  // For single-leg, it's unambiguous
-  if (commute.legs.length === 1) {
+function getLegScheduledDeparture(commute, legIndex, now, deps) {
+  const { commutePlan, calculateJourneyMetrics } = deps;
+  if (legIndex === 0) {
     const plan = commutePlan ? commutePlan(commute, now) : null;
+    return (plan && plan.feasible && plan.board) ? plan.board : null;
+  }
+  if (legIndex === 1 && calculateJourneyMetrics) {
+    const metrics = calculateJourneyMetrics(commute, 0, now);
+    return (metrics && metrics.secondDep) ? metrics.secondDep : null;
+  }
+  return null; // Only 2-leg journeys are supported today; be honest beyond that.
+}
+
+/**
+ * Known colloquial aliases for operator names, so "I missed my light rail"
+ * resolves to HBLR the same way "I missed my HBLR" does.
+ */
+const OPERATOR_ALIASES = {
+  hblr: ['hblr', 'light rail', 'hudson-bergen', 'hudson bergen'],
+  path: ['path']
+};
+
+/**
+ * Check whether the user's raw text explicitly names exactly one leg's
+ * operator (e.g. "I missed my PATH", "Actually, I missed my light rail").
+ * Returns a legIndex only when the match is unambiguous (exactly one leg
+ * matches); returns null otherwise so the caller falls back to inference.
+ */
+function matchExplicitLegFromText(commute, rawText, deps) {
+  if (!rawText || !commute || !commute.legs || commute.legs.length < 2) return null;
+  const { ScheduleService } = deps;
+  const text = String(rawText).toLowerCase();
+  
+  const matchedLegs = [];
+  for (let i = 0; i < commute.legs.length; i++) {
+    const info = ScheduleService.describeService(commute.legs[i].serviceId);
+    const operator = (info?.operatorName || '').toLowerCase();
+    const aliases = OPERATOR_ALIASES[operator] || (operator ? [operator] : []);
+    if (aliases.some(alias => alias && text.includes(alias))) {
+      matchedLegs.push(i);
+    }
+  }
+  
+  const unique = [...new Set(matchedLegs)];
+  return unique.length === 1 ? unique[0] : null; // ambiguous (0 or 2+ matches) -> no override
+}
+
+/**
+ * Use confirmed boarding progress (the same `activeLegIndex`/`legBoarded`
+ * session state the dashboard's "I'm on this train -> Next leg" button
+ * writes) to infer which leg is most likely the one just missed. Only
+ * applies when the commute in question IS the currently active commute,
+ * since boarding progress has no meaning for a commute the rider isn't
+ * actively running.
+ */
+function matchLegFromBoardingProgress(commute, deps) {
+  const { activeCommuteId, activeLegIndex, legBoarded } = deps;
+  if (activeCommuteId == null || commute.id !== activeCommuteId) return null;
+  if (typeof activeLegIndex !== 'number' || !Array.isArray(legBoarded)) return null;
+  if (activeLegIndex < 0 || activeLegIndex >= commute.legs.length) return null;
+  
+  // If the rider already confirmed boarding the leg currently in focus, the
+  // train they're asking about missing is most likely the NEXT leg (the one
+  // still ahead of them). If they haven't confirmed boarding yet, it's most
+  // likely the leg currently in focus.
+  const alreadyBoardedFocusLeg = !!legBoarded[activeLegIndex];
+  if (alreadyBoardedFocusLeg) {
+    const nextIndex = activeLegIndex + 1;
+    return nextIndex < commute.legs.length ? nextIndex : null;
+  }
+  return activeLegIndex;
+}
+
+/**
+ * Infer which leg of a multi-leg commute was most likely missed using pure
+ * time-proximity, as a last-resort fallback when there is no explicit text
+ * match and no confirmed boarding progress to rely on.
+ * Returns { legIndex, confidence, departure } or null.
+ */
+function inferMissedLegByProximity(commute, now, deps) {
+  if (!commute || !commute.legs || commute.legs.length === 0) return null;
+  
+  if (commute.legs.length === 1) {
     return {
       legIndex: 0,
       confidence: 'high',
-      departure: plan?.board || null,
+      departure: getLegScheduledDeparture(commute, 0, now, deps),
       reason: 'single-leg'
     };
   }
   
-  // For multi-leg, analyze each leg's proximity to current time
   const candidates = [];
-  
   for (let i = 0; i < commute.legs.length; i++) {
-    const leg = commute.legs[i];
-    
-    // Get scheduled departure for this leg
-    let scheduledDep = null;
-    
-    if (i === 0 && commutePlan) {
-      const plan = commutePlan(commute, now);
-      if (plan?.feasible && plan.board) {
-        scheduledDep = plan.board;
-      }
-    } else if (i > 0 && deps.calculateJourneyMetrics) {
-      // For subsequent legs, use metrics
-      const metrics = deps.calculateJourneyMetrics(commute, 0, now);
-      if (i === 1 && metrics?.secondDep) {
-        scheduledDep = metrics.secondDep;
-      }
-    }
-    
+    const scheduledDep = getLegScheduledDeparture(commute, i, now, deps);
     if (scheduledDep) {
-      const score = calculateProximityScore(scheduledDep, now);
-      candidates.push({
-        legIndex: i,
-        departure: scheduledDep,
-        proximityScore: score
-      });
+      candidates.push({ legIndex: i, departure: scheduledDep, proximityScore: calculateProximityScore(scheduledDep, now) });
     }
   }
   
-  if (candidates.length === 0) {
-    return null;
-  }
+  if (candidates.length === 0) return null;
   
-  // Sort by proximity score (lower = better)
   candidates.sort((a, b) => a.proximityScore - b.proximityScore);
-  
   const best = candidates[0];
   const secondBest = candidates[1];
   
-  // High confidence if the best candidate is significantly better than alternatives
   let confidence = 'high';
   if (secondBest && Math.abs(best.proximityScore - secondBest.proximityScore) < 10) {
     confidence = 'low'; // Too close to call
@@ -185,104 +188,81 @@ function inferMissedLeg(commute, now, deps) {
     legIndex: best.legIndex,
     confidence,
     departure: best.departure,
-    proximityScore: best.proximityScore,
     reason: `proximity-${confidence}`,
     alternatives: candidates.slice(1)
   };
 }
 
 /**
- * Resolve which commute and leg the user is referring to
- * Returns { commute, legIndex, confidence, reason } or null
+ * Resolve which commute and leg the user is referring to for a missed-train
+ * question. Commute selection always matches the dashboard (via
+ * `suggestCommuteId`, unless an explicit active commute was already passed
+ * in by the caller). Leg selection uses, in priority order:
+ *   1. An explicit operator name in the user's text ("I missed my PATH").
+ *   2. Confirmed boarding progress for the active commute.
+ *   3. Time-proximity inference (fallback, may be low-confidence).
+ * Returns { commute, legIndex, confidence, departure, reason, alternatives }
+ * or null if no commute can be resolved at all.
  */
-function resolveMissedTrainContext(now, deps, explicitCommute) {
-  // If user has an explicit active commute, use it
-  if (explicitCommute) {
-    const inference = inferMissedLeg(explicitCommute, now, deps);
-    if (inference) {
-      return {
-        commute: explicitCommute,
-        legIndex: inference.legIndex,
-        confidence: inference.confidence,
-        departure: inference.departure,
-        reason: `explicit-commute-${inference.reason}`,
-        alternatives: inference.alternatives
-      };
-    }
+function resolveMissedTrainContext(now, deps, explicitCommute, rawText) {
+  let commute = explicitCommute || null;
+  
+  if (!commute) {
+    const { getSavedCommutes, suggestCommuteId } = deps;
+    if (!getSavedCommutes || !suggestCommuteId) return null;
+    const allCommutes = getSavedCommutes();
+    if (!allCommutes || allCommutes.length === 0) return null;
+    const id = suggestCommuteId(now);
+    commute = allCommutes.find(c => c.id === id) || null;
   }
   
-  // Otherwise, resolve from saved commutes
-  const relevantCommutes = resolveRelevantCommutes(now, deps);
+  if (!commute || !commute.legs || commute.legs.length === 0) return null;
   
-  if (relevantCommutes.length === 0) {
-    return null; // No commutes scheduled today
-  }
-  
-  if (relevantCommutes.length === 1) {
-    // Single commute today
-    const inference = inferMissedLeg(relevantCommutes[0], now, deps);
-    if (inference) {
-      return {
-        commute: relevantCommutes[0],
-        legIndex: inference.legIndex,
-        confidence: inference.confidence,
-        departure: inference.departure,
-        reason: `single-today-${inference.reason}`,
-        alternatives: inference.alternatives
-      };
-    }
-  }
-  
-  // Multiple commutes today - use time-of-day heuristic
-  const timeCategory = getTimeCategory(now);
-  
-  // Score each commute by relevance
-  const scored = relevantCommutes.map(commute => {
-    const inference = inferMissedLeg(commute, now, deps);
-    if (!inference) return null;
-    
-    // Prefer commutes whose first leg matches current time category
-    let categoryBonus = 0;
-    if (inference.departure) {
-      const depCategory = getTimeCategory(inference.departure);
-      if (depCategory === timeCategory) {
-        categoryBonus = -50; // Bonus (lower score is better)
-      }
-    }
-    
+  // Single-leg commutes are always unambiguous regardless of signal priority.
+  if (commute.legs.length === 1) {
     return {
       commute,
-      legIndex: inference.legIndex,
-      confidence: inference.confidence,
-      departure: inference.departure,
-      score: inference.proximityScore + categoryBonus,
-      alternatives: inference.alternatives
+      legIndex: 0,
+      confidence: 'high',
+      departure: getLegScheduledDeparture(commute, 0, now, deps),
+      reason: 'single-leg'
     };
-  }).filter(Boolean);
-  
-  if (scored.length === 0) {
-    return null;
   }
   
-  scored.sort((a, b) => a.score - b.score);
-  
-  const best = scored[0];
-  const secondBest = scored[1];
-  
-  // If multiple commutes are similarly likely, reduce confidence
-  let finalConfidence = best.confidence;
-  if (secondBest && Math.abs(best.score - secondBest.score) < 20) {
-    finalConfidence = 'low';
+  // Priority 1: explicit operator name in the user's text.
+  const explicitLegIndex = matchExplicitLegFromText(commute, rawText, deps);
+  if (explicitLegIndex !== null) {
+    return {
+      commute,
+      legIndex: explicitLegIndex,
+      confidence: 'high',
+      departure: getLegScheduledDeparture(commute, explicitLegIndex, now, deps),
+      reason: 'explicit-text-match'
+    };
   }
   
+  // Priority 2: confirmed boarding progress for the active commute.
+  const progressLegIndex = matchLegFromBoardingProgress(commute, deps);
+  if (progressLegIndex !== null) {
+    return {
+      commute,
+      legIndex: progressLegIndex,
+      confidence: 'high',
+      departure: getLegScheduledDeparture(commute, progressLegIndex, now, deps),
+      reason: 'boarding-progress'
+    };
+  }
+  
+  // Priority 3: time-proximity inference (fallback).
+  const inference = inferMissedLegByProximity(commute, now, deps);
+  if (!inference) return null;
   return {
-    commute: best.commute,
-    legIndex: best.legIndex,
-    confidence: finalConfidence,
-    departure: best.departure,
-    reason: `multi-today-${timeCategory}`,
-    alternatives: best.alternatives,
-    otherCommutes: scored.slice(1).map(s => ({ commute: s.commute, score: s.score }))
+    commute,
+    legIndex: inference.legIndex,
+    confidence: inference.confidence,
+    departure: inference.departure,
+    reason: inference.reason,
+    alternatives: inference.alternatives
   };
 }
 
@@ -355,11 +335,11 @@ const INTENT_PATTERNS = {
 /**
  * Parse user input and return the most likely intent
  * @param {string} input - User's question
- * @returns {{intent: string, confidence: number}}
+ * @returns {{intent: string, confidence: number, rawText: string}}
  */
 function parseIntent(input) {
   if (!input || typeof input !== 'string') {
-    return { intent: 'unknown', confidence: 0 };
+    return { intent: 'unknown', confidence: 0, rawText: '' };
   }
   
   const normalized = input.trim().toLowerCase();
@@ -368,13 +348,13 @@ function parseIntent(input) {
   for (const [intent, patterns] of Object.entries(INTENT_PATTERNS)) {
     for (const pattern of patterns) {
       if (pattern.test(normalized)) {
-        return { intent, confidence: 0.9 };
+        return { intent, confidence: 0.9, rawText: normalized };
       }
     }
   }
   
   // No match
-  return { intent: 'unknown', confidence: 0 };
+  return { intent: 'unknown', confidence: 0, rawText: normalized };
 }
 
 // ===========================================================================
@@ -406,8 +386,9 @@ function generateResponse(parsed, commute, now, deps) {
       return handleTransferFeasibility(commute, now, deps);
     
     case 'missed_train':
-      // This intent can resolve commute from context
-      return handleMissedTrain(commute, now, deps);
+      // This intent can resolve commute from context, and can use the
+      // rider's exact wording to resolve which leg ("I missed my PATH").
+      return handleMissedTrain(commute, now, deps, parsed.rawText);
     
     case 'arrival_time':
     case 'transfer_buffer':
@@ -438,12 +419,18 @@ function generateResponse(parsed, commute, now, deps) {
  * Handle transfer feasibility questions
  */
 function handleTransferFeasibility(commute, now, deps) {
-  const { calculateJourneyMetrics } = deps;
+  const { calculateJourneyMetrics, ScheduleService, legStatus } = deps;
   const metrics = calculateJourneyMetrics(commute, 0, now);
   
   if (!metrics) {
+    const leg0 = commute.legs && commute.legs[0];
+    const leg0Status = leg0 && legStatus ? legStatus(leg0, now) : 'UNKNOWN';
+    const leg0Name = leg0 ? (ScheduleService.describeService(leg0.serviceId)?.operatorName || 'the first leg') : 'this commute';
+    const reasonText = leg0Status === 'UNAVAILABLE'
+      ? `${leg0Name}'s schedule is currently UNAVAILABLE`
+      : `I don't have a first-leg departure for this commute right now`;
     return {
-      text: "I can't calculate transfer timing right now. Try selecting a different commute or checking back later.",
+      text: `I can't calculate transfer timing because ${reasonText}.`,
       card: null,
       suggestions: ["What time will I arrive?", "Help"]
     };
@@ -458,10 +445,11 @@ function handleTransferFeasibility(commute, now, deps) {
     };
   }
   
-  // Check transfer timing
-  if (!metrics.transferMin || !metrics.transferStation) {
+  // Check transfer timing. Use == null (not falsy) so an exact 0-minute
+  // transfer isn't mistaken for missing data.
+  if (metrics.transferMin == null || !metrics.transferStation) {
     return {
-      text: "I don't have complete transfer timing for this journey yet.",
+      text: describeMissingTransferData(commute, metrics, deps),
       card: null,
       suggestions: ["What time will I arrive?", "Help"]
     };
@@ -470,17 +458,20 @@ function handleTransferFeasibility(commute, now, deps) {
   const transferMin = metrics.transferMin;
   const station = metrics.transferStation;
   
+  // Reuse the SAME comfortable/tight classification calculateJourneyMetrics()
+  // already computed (the dashboard reads these exact booleans) — never
+  // re-derive thresholds independently, so the two can never disagree.
   let feasibility, explanation;
   
-  if (transferMin >= 7) {
+  if (metrics.comfortable) {
     feasibility = "Yes, comfortable";
     explanation = `You have **${transferMin} minutes** to transfer at **${station}**. That's a comfortable connection with time to spare.`;
-  } else if (transferMin >= 4) {
+  } else if (metrics.tight) {
     feasibility = "Yes, but tight";
     explanation = `You have **${transferMin} minutes** to transfer at **${station}**. That's tight but feasible if you're familiar with the station.`;
   } else if (transferMin >= 0) {
     feasibility = "Very tight";
-    explanation = `You have only **${transferMin} minutes** to transfer at **${station}**. That's very tight — you'd need to rush and know exactly where to go.`;
+    explanation = `You have only **${transferMin} minutes** to transfer at **${station}**. That's very tight — below the recommended minimum, you'd need to rush and know exactly where to go.`;
   } else {
     feasibility = "Not feasible";
     explanation = `The timing shows **${Math.abs(transferMin)} minutes late** for your connection at **${station}**. This connection isn't feasible with the current schedule.`;
@@ -505,72 +496,57 @@ function handleTransferFeasibility(commute, now, deps) {
 }
 
 /**
- * Handle missed train questions with context-aware inference
+ * Handle missed train questions with context-aware inference.
+ * @param {object|null} commute - Explicitly active commute, or null to
+ *   auto-resolve the same commute the dashboard would show right now.
+ * @param {Date} now
+ * @param {object} deps
+ * @param {string} [rawText] - The rider's original message text, used to
+ *   detect explicit leg references ("I missed my PATH") and corrections
+ *   ("Actually, I missed my PATH").
  */
-function handleMissedTrain(commute, now, deps) {
-  const { ScheduleService, commutePlan, selectLegDepartures, calculateJourneyMetrics } = deps;
+function handleMissedTrain(commute, now, deps, rawText) {
+  const { ScheduleService, calculateJourneyMetrics, getSavedCommutes, selectLegDepartures } = deps;
   
-  // Try to resolve context from saved commutes if no explicit commute provided
-  let resolvedContext = null;
-  
-  if (!commute) {
-    // Check if weekend (MVP scope: weekdays only)
-    if (!isWeekday(now)) {
-      return {
-        text: "Automatic commute assistance currently supports Monday–Friday journeys.",
-        card: null,
-        suggestions: ["Help"]
-      };
-    }
-    
-    // No explicit commute - try to infer from saved data
-    resolvedContext = resolveMissedTrainContext(now, deps, null);
-    
-    if (!resolvedContext) {
-      // No commutes scheduled today
-      const relevantCommutes = resolveRelevantCommutes(now, deps);
-      const { getSavedCommutes } = deps;
-      const allCommutes = getSavedCommutes ? getSavedCommutes() : [];
-      
-      if (allCommutes.length === 0) {
-        return {
-          text: "I don't see any saved commutes. Create a commute first so I can help you with alternatives.",
-          card: null,
-          suggestions: []
-        };
-      }
-      
-      const today = getDayName(now);
-      return {
-        text: `I don't see any commutes scheduled for ${today}. Which saved commute are you referring to?`,
-        card: null,
-        suggestions: allCommutes.slice(0, 3).map(c => `My ${c.name} commute`)
-      };
-    }
-    
-    commute = resolvedContext.commute;
-  } else {
-    // Explicit commute provided - infer which leg
-    resolvedContext = resolveMissedTrainContext(now, deps, commute);
-  }
-  
-  if (!resolvedContext || !commute || !commute.legs || !commute.legs[0]) {
+  // Product scope: automatic inference covers Monday-Friday journeys only.
+  // (Previously saved/viewable weekend commutes are unaffected — this gate
+  // only limits the copilot's automatic inference, not commute storage.)
+  if (!isWeekday(now)) {
     return {
-      text: "I need a saved commute to find alternatives.",
+      text: "Automatic commute assistance currently supports Monday–Friday journeys.",
       card: null,
-      suggestions: []
+      suggestions: ["Help"]
     };
   }
   
-  // Check confidence in the inference
-  const { legIndex, confidence, departure, alternatives } = resolvedContext;
+  const resolvedContext = resolveMissedTrainContext(now, deps, commute, rawText);
   
-  // If confidence is low and there are clear alternatives, ask for clarification
+  if (!resolvedContext) {
+    const allCommutes = getSavedCommutes ? getSavedCommutes() : [];
+    if (!allCommutes || allCommutes.length === 0) {
+      return {
+        text: "I don't see any saved commutes. Create a commute first so I can help you with alternatives.",
+        card: null,
+        suggestions: []
+      };
+    }
+    // Commutes exist, but none has a leg with a resolvable schedule right now.
+    return {
+      text: "I can't find schedule data for your saved commute's legs right now, so I can't work out what you missed. Try selecting a specific commute first.",
+      card: null,
+      suggestions: ["Help"]
+    };
+  }
+  
+  commute = resolvedContext.commute;
+  const { legIndex, confidence, reason, alternatives } = resolvedContext;
+  
+  // If confidence is low and there are clear alternatives, ask one focused
+  // clarification instead of guessing.
   if (confidence === 'low' && alternatives && alternatives.length > 0 && commute.legs.length > 1) {
     const originalMetrics = calculateJourneyMetrics ? calculateJourneyMetrics(commute, 0, now) : null;
     const options = [];
     
-    // Build options for each leg
     for (let i = 0; i < commute.legs.length; i++) {
       const legInfo = ScheduleService.describeService(commute.legs[i].serviceId);
       let legTime = '';
@@ -587,7 +563,7 @@ function handleMissedTrain(commute, now, deps) {
       });
     }
     
-    const optionsText = options.map((o, i) => `• **${o.text}**`).join('\n');
+    const optionsText = options.map(o => `• **${o.text}**`).join('\n');
     const suggestions = options.map(o => o.suggestion);
     
     return {
@@ -597,20 +573,24 @@ function handleMissedTrain(commute, now, deps) {
     };
   }
   
-  // High confidence or single-leg: proceed with the inferred leg
-  // legIndex already destructured from resolvedContext above
+  // High confidence (or single-leg): proceed with the resolved leg.
   const leg = commute.legs[legIndex];
   const serviceId = leg.serviceId;
-  
-  // Use the inferred planned departure
   const plannedDeparture = resolvedContext.departure;
   
-  // Build assumption statement for high-confidence auto-inference
+  // Phrase the lead-in according to how certain we actually are: an explicit
+  // mention or confirmed boarding progress is stated directly; a pure
+  // time-proximity guess is flagged as an assumption the rider can correct.
   let assumptionPrefix = '';
-  if (confidence === 'high' && commute.legs.length > 1) {
+  if (commute.legs.length > 1) {
     const serviceInfo = ScheduleService.describeService(serviceId);
     const timeStr = plannedDeparture ? formatTime(plannedDeparture) : '';
-    assumptionPrefix = `Assuming you missed your **${timeStr}** ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}**. `;
+    const legLabel = `**${timeStr}** ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}**`;
+    if (reason === 'explicit-text-match' || reason === 'boarding-progress') {
+      assumptionPrefix = `Got it — your ${legLabel}. `;
+    } else {
+      assumptionPrefix = `Assuming you missed your ${legLabel}. `;
+    }
   }
   
   // If we don't have a planned departure, use current time as fallback
@@ -620,8 +600,13 @@ function handleMissedTrain(commute, now, deps) {
   const departures = ScheduleService.upcomingDepartures(serviceId, searchAfter, { lookaheadDays: 2 });
   
   if (!departures || departures.length === 0) {
+    const status = getDataSourceLabel(commute, deps);
+    const opName = ScheduleService.describeService(serviceId)?.operatorName || 'this route';
+    const reasonText = status === 'UNAVAILABLE'
+      ? `the ${opName} schedule is currently UNAVAILABLE`
+      : `there are no further ${opName} departures in the schedule window`;
     return {
-      text: "I can't find upcoming departures for this route. The schedule might be unavailable.",
+      text: `I can't find an alternative because ${reasonText}.`,
       card: null,
       suggestions: ["Help"]
     };
@@ -781,12 +766,25 @@ function handleMissedTrain(commute, now, deps) {
  * Handle arrival time questions
  */
 function handleArrivalTime(commute, now, deps) {
-  const { calculateJourneyMetrics } = deps;
+  const { calculateJourneyMetrics, ScheduleService, legStatus } = deps;
   const metrics = calculateJourneyMetrics(commute, 0, now);
   
   if (!metrics || !metrics.finalArr) {
+    let reasonText;
+    if (!metrics) {
+      reasonText = "I don't have a first-leg departure for this commute right now";
+    } else if (commute.legs.length > 1 && !metrics.secondDep) {
+      const leg1 = commute.legs[1];
+      const leg1Status = leg1 && legStatus ? legStatus(leg1, now) : 'UNKNOWN';
+      const leg1Name = leg1 ? (ScheduleService.describeService(leg1.serviceId)?.operatorName || 'the second leg') : 'the second leg';
+      reasonText = leg1Status === 'UNAVAILABLE'
+        ? `${leg1Name}'s schedule is currently UNAVAILABLE, so I can't compute a final arrival`
+        : `I don't have a connecting ${leg1Name} departure yet, so I can't compute a final arrival`;
+    } else {
+      reasonText = "I don't have a final arrival time for this journey yet";
+    }
     return {
-      text: "I don't have complete arrival information for this journey right now.",
+      text: `${reasonText}.`,
       card: null,
       suggestions: ["Can I make my connection?", "Help"]
     };
@@ -825,12 +823,18 @@ function handleArrivalTime(commute, now, deps) {
  * Handle transfer buffer questions
  */
 function handleTransferBuffer(commute, now, deps) {
-  const { calculateJourneyMetrics } = deps;
+  const { calculateJourneyMetrics, ScheduleService, legStatus } = deps;
   const metrics = calculateJourneyMetrics(commute, 0, now);
   
   if (!metrics) {
+    const leg0 = commute.legs && commute.legs[0];
+    const leg0Status = leg0 && legStatus ? legStatus(leg0, now) : 'UNKNOWN';
+    const leg0Name = leg0 ? (ScheduleService.describeService(leg0.serviceId)?.operatorName || 'the first leg') : 'this commute';
+    const reasonText = leg0Status === 'UNAVAILABLE'
+      ? `${leg0Name}'s schedule is currently UNAVAILABLE`
+      : `I don't have a first-leg departure for this commute right now`;
     return {
-      text: "I can't calculate transfer timing right now.",
+      text: `I can't calculate transfer timing because ${reasonText}.`,
       card: null,
       suggestions: ["What time will I arrive?", "Help"]
     };
@@ -844,11 +848,11 @@ function handleTransferBuffer(commute, now, deps) {
     };
   }
   
-  if (!metrics.transferMin || !metrics.transferStation) {
+  if (metrics.transferMin == null || !metrics.transferStation) {
     return {
-      text: "I don't have complete transfer information for this journey.",
+      text: describeMissingTransferData(commute, metrics, deps),
       card: null,
-      suggestions: []
+      suggestions: ["Help"]
     };
   }
   
@@ -857,13 +861,17 @@ function handleTransferBuffer(commute, now, deps) {
   
   const explanation = `You have **${transferMin} minutes** to transfer at **${station}** between your arriving and departing trains.`;
   
+  // Reuse the SAME comfortable/tight flags the dashboard reads, instead of
+  // re-deriving thresholds independently.
+  const feasibility = metrics.comfortable ? "Comfortable" : (metrics.tight ? "Tight" : (transferMin >= 0 ? "Very tight" : "Not feasible"));
+  
   const card = {
     type: 'transfer',
     station: station,
     arriveAt: metrics.firstArr ? formatTime(metrics.firstArr) : null,
     departAt: metrics.secondDep ? formatTime(metrics.secondDep) : null,
     transferMin: transferMin,
-    feasibility: transferMin >= 7 ? "Comfortable" : transferMin >= 4 ? "Tight" : "Very tight",
+    feasibility: feasibility,
     dataSource: getDataSourceLabel(commute, deps)
   };
   
@@ -935,6 +943,33 @@ function getDataSourceLabel(commute, deps) {
   const status = legStatus(commute.legs[0], new Date());
   
   return status; // Returns LIVE, DEMO, SCHEDULED, MOCK, or UNAVAILABLE
+}
+
+/**
+ * Explain specifically which part of a two-leg journey's transfer timing is
+ * missing, instead of a generic "can't calculate" message. Never invents a
+ * number — only names which leg's status/data is the reason.
+ */
+function describeMissingTransferData(commute, metrics, deps) {
+  const { legStatus, ScheduleService } = deps;
+  const now = new Date();
+  const leg0 = commute.legs[0], leg1 = commute.legs[1];
+  const leg0Status = legStatus ? legStatus(leg0, now) : 'UNKNOWN';
+  const leg1Status = leg1 && legStatus ? legStatus(leg1, now) : 'UNKNOWN';
+  const leg1Name = leg1 ? (ScheduleService.describeService(leg1.serviceId)?.operatorName || 'the second leg') : 'the second leg';
+  const leg0Name = ScheduleService.describeService(leg0.serviceId)?.operatorName || 'the first leg';
+  
+  if (!metrics || !metrics.firstArr) {
+    return leg0Status === 'UNAVAILABLE'
+      ? `${leg0Name}'s schedule is currently UNAVAILABLE, so I don't have an arrival time at the transfer station.`
+      : `I don't have an arrival time for ${leg0Name} at the transfer station yet.`;
+  }
+  if (!metrics.secondDep) {
+    return leg1Status === 'UNAVAILABLE'
+      ? `${leg1Name}'s schedule is currently UNAVAILABLE, so I can't find a connecting departure.`
+      : `I don't have a connecting ${leg1Name} departure time yet.`;
+  }
+  return "I don't have complete transfer timing for this journey yet.";
 }
 
 // ===========================================================================

@@ -2095,7 +2095,10 @@ function initCopilot() {
     const commute = commutes.find(c => c.id === activeCommuteId);
     const now = new Date();
 
-    // Parse intent and generate response
+    // Parse intent and generate response. Pass the SAME commute-selection
+    // function the dashboard uses (suggestCommuteId) plus the live session
+    // boarding-progress state, so the copilot's automatic inference can
+    // never disagree with what's currently shown on the dashboard.
     const parsed = parseIntent(text);
     const response = generateResponse(parsed, commute, now, {
       calculateJourneyMetrics,
@@ -2103,7 +2106,11 @@ function initCopilot() {
       ScheduleService,
       commutePlan,
       selectLegDepartures,
-      getSavedCommutes: () => commutes
+      getSavedCommutes: () => commutes,
+      suggestCommuteId,
+      activeCommuteId,
+      activeLegIndex,
+      legBoarded
     });
 
     // Add assistant response
