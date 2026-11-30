@@ -2102,7 +2102,8 @@ function initCopilot() {
       legStatus,
       ScheduleService,
       commutePlan,
-      selectLegDepartures
+      selectLegDepartures,
+      getSavedCommutes: () => commutes
     });
 
     // Add assistant response

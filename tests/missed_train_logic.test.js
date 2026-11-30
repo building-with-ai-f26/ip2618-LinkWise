@@ -132,18 +132,17 @@ const mockDeps = {
 
 console.log('\n=== Missed Train Logic Tests (Build 5 Fix) ===\n');
 
-console.log('Scenario 1: Multi-Leg Ambiguous Question Asks for Clarification');
+console.log('Scenario 1: Multi-Leg Auto-Infers with High Confidence');
 {
   const parsed = { intent: 'missed_train' };
-  const now = new Date('2026-12-01T08:00:00');
+  const now = new Date('2026-12-01T08:00:00'); // Just after 7:56 AM first leg
   const response = generateResponse(parsed, morningCommute, now, mockDeps);
   
-  check('Asks which train was missed', response.text.toLowerCase().includes('which train'));
-  check('Lists both legs as options', response.text.includes('HBLR') && response.text.includes('PATH'));
-  check('Shows Port Imperial option', response.text.includes('Port Imperial'));
-  check('Shows Hoboken option', response.text.includes('Hoboken'));
-  check('Provides suggested questions', response.suggestions && response.suggestions.length >= 2);
-  check('No card for ambiguous question', !response.card);
+  // With context-aware logic, should auto-infer first leg with high confidence
+  check('Auto-infers most likely leg', response.text.includes('7:56 AM') || response.text.includes('Port Imperial'));
+  check('Shows assumption statement', response.text.toLowerCase().includes('assuming'));
+  check('Returns card for auto-inferred leg', !!response.card);
+  check('Provides correction suggestions', response.suggestions && response.suggestions.length > 0);
 }
 
 console.log('\nScenario 1b: Single-Leg Commute (No Ambiguity)');

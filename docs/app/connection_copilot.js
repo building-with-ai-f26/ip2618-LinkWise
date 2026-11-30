@@ -14,6 +14,264 @@
  */
 
 // ===========================================================================
+// TIME & RECURRENCE UTILITIES
+// ===========================================================================
+
+/**
+ * Get day of week name for a date (0=Sunday, 1=Monday, etc.)
+ */
+function getDayName(date) {
+  const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  return days[date.getDay()];
+}
+
+/**
+ * Check if a commute is scheduled for today
+ */
+function isScheduledToday(commute, now) {
+  if (!commute || !commute.recurrence) return false;
+  const today = getDayName(now);
+  return commute.recurrence.includes(today);
+}
+
+/**
+ * Categorize time of day (for distinguishing morning vs evening commutes)
+ */
+function getTimeCategory(date) {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return 'morning';
+  if (hour >= 12 && hour < 17) return 'afternoon';
+  if (hour >= 17 && hour < 22) return 'evening';
+  return 'night';
+}
+
+/**
+ * Calculate proximity score for a departure time relative to now
+ * Returns a score where lower = more likely to be the missed train
+ */
+function calculateProximityScore(departureTime, now) {
+  const diffMs = departureTime - now;
+  const diffMin = diffMs / 60000;
+  
+  // Recently passed departures (within last 30 min) are most likely
+  if (diffMin >= -30 && diffMin < 0) {
+    return Math.abs(diffMin); // 0-30, lower is better
+  }
+  
+  // Future departures are less likely to be "missed"
+  if (diffMin >= 0 && diffMin < 15) {
+    return 100 + diffMin; // User might be asking hypothetically
+  }
+  
+  // Far past departures are unlikely
+  if (diffMin < -30) {
+    return 500 + Math.abs(diffMin);
+  }
+  
+  // Far future
+  return 1000 + diffMin;
+}
+
+// ===========================================================================
+// CONTEXT-AWARE COMMUTE RESOLUTION
+// ===========================================================================
+
+/**
+ * Resolve relevant commutes from saved data based on current day/time
+ */
+function resolveRelevantCommutes(now, deps) {
+  const { getSavedCommutes } = deps;
+  
+  if (!getSavedCommutes) {
+    return [];
+  }
+  
+  const allCommutes = getSavedCommutes();
+  if (!allCommutes || allCommutes.length === 0) {
+    return [];
+  }
+  
+  // Filter to commutes scheduled for today
+  const todaysCommutes = allCommutes.filter(c => isScheduledToday(c, now));
+  
+  return todaysCommutes;
+}
+
+/**
+ * Infer which leg of a multi-leg commute was most likely missed
+ * Returns { legIndex, confidence, departure } or null
+ */
+function inferMissedLeg(commute, now, deps) {
+  const { ScheduleService, commutePlan } = deps;
+  
+  if (!commute || !commute.legs || commute.legs.length === 0) {
+    return null;
+  }
+  
+  // For single-leg, it's unambiguous
+  if (commute.legs.length === 1) {
+    const plan = commutePlan ? commutePlan(commute, now) : null;
+    return {
+      legIndex: 0,
+      confidence: 'high',
+      departure: plan?.board || null,
+      reason: 'single-leg'
+    };
+  }
+  
+  // For multi-leg, analyze each leg's proximity to current time
+  const candidates = [];
+  
+  for (let i = 0; i < commute.legs.length; i++) {
+    const leg = commute.legs[i];
+    
+    // Get scheduled departure for this leg
+    let scheduledDep = null;
+    
+    if (i === 0 && commutePlan) {
+      const plan = commutePlan(commute, now);
+      if (plan?.feasible && plan.board) {
+        scheduledDep = plan.board;
+      }
+    } else if (i > 0 && deps.calculateJourneyMetrics) {
+      // For subsequent legs, use metrics
+      const metrics = deps.calculateJourneyMetrics(commute, 0, now);
+      if (i === 1 && metrics?.secondDep) {
+        scheduledDep = metrics.secondDep;
+      }
+    }
+    
+    if (scheduledDep) {
+      const score = calculateProximityScore(scheduledDep, now);
+      candidates.push({
+        legIndex: i,
+        departure: scheduledDep,
+        proximityScore: score
+      });
+    }
+  }
+  
+  if (candidates.length === 0) {
+    return null;
+  }
+  
+  // Sort by proximity score (lower = better)
+  candidates.sort((a, b) => a.proximityScore - b.proximityScore);
+  
+  const best = candidates[0];
+  const secondBest = candidates[1];
+  
+  // High confidence if the best candidate is significantly better than alternatives
+  let confidence = 'high';
+  if (secondBest && Math.abs(best.proximityScore - secondBest.proximityScore) < 10) {
+    confidence = 'low'; // Too close to call
+  }
+  
+  return {
+    legIndex: best.legIndex,
+    confidence,
+    departure: best.departure,
+    reason: `proximity-${confidence}`,
+    alternatives: candidates.slice(1)
+  };
+}
+
+/**
+ * Resolve which commute and leg the user is referring to
+ * Returns { commute, legIndex, confidence, reason } or null
+ */
+function resolveMissedTrainContext(now, deps, explicitCommute) {
+  // If user has an explicit active commute, use it
+  if (explicitCommute) {
+    const inference = inferMissedLeg(explicitCommute, now, deps);
+    if (inference) {
+      return {
+        commute: explicitCommute,
+        legIndex: inference.legIndex,
+        confidence: inference.confidence,
+        departure: inference.departure,
+        reason: `explicit-commute-${inference.reason}`,
+        alternatives: inference.alternatives
+      };
+    }
+  }
+  
+  // Otherwise, resolve from saved commutes
+  const relevantCommutes = resolveRelevantCommutes(now, deps);
+  
+  if (relevantCommutes.length === 0) {
+    return null; // No commutes scheduled today
+  }
+  
+  if (relevantCommutes.length === 1) {
+    // Single commute today
+    const inference = inferMissedLeg(relevantCommutes[0], now, deps);
+    if (inference) {
+      return {
+        commute: relevantCommutes[0],
+        legIndex: inference.legIndex,
+        confidence: inference.confidence,
+        departure: inference.departure,
+        reason: `single-today-${inference.reason}`,
+        alternatives: inference.alternatives
+      };
+    }
+  }
+  
+  // Multiple commutes today - use time-of-day heuristic
+  const timeCategory = getTimeCategory(now);
+  
+  // Score each commute by relevance
+  const scored = relevantCommutes.map(commute => {
+    const inference = inferMissedLeg(commute, now, deps);
+    if (!inference) return null;
+    
+    // Prefer commutes whose first leg matches current time category
+    let categoryBonus = 0;
+    if (inference.departure) {
+      const depCategory = getTimeCategory(inference.departure);
+      if (depCategory === timeCategory) {
+        categoryBonus = -50; // Bonus (lower score is better)
+      }
+    }
+    
+    return {
+      commute,
+      legIndex: inference.legIndex,
+      confidence: inference.confidence,
+      departure: inference.departure,
+      score: inference.proximityScore + categoryBonus,
+      alternatives: inference.alternatives
+    };
+  }).filter(Boolean);
+  
+  if (scored.length === 0) {
+    return null;
+  }
+  
+  scored.sort((a, b) => a.score - b.score);
+  
+  const best = scored[0];
+  const secondBest = scored[1];
+  
+  // If multiple commutes are similarly likely, reduce confidence
+  let finalConfidence = best.confidence;
+  if (secondBest && Math.abs(best.score - secondBest.score) < 20) {
+    finalConfidence = 'low';
+  }
+  
+  return {
+    commute: best.commute,
+    legIndex: best.legIndex,
+    confidence: finalConfidence,
+    departure: best.departure,
+    reason: `multi-today-${timeCategory}`,
+    alternatives: best.alternatives,
+    otherCommutes: scored.slice(1).map(s => ({ commute: s.commute, score: s.score }))
+  };
+}
+
+// ===========================================================================
 // INTENT PATTERNS
 // ===========================================================================
 
@@ -119,31 +377,38 @@ function parseIntent(input) {
 function generateResponse(parsed, commute, now, deps) {
   const { intent } = parsed;
   
-  // No active commute
-  if (!commute) {
-    return {
-      text: "I don't see a saved commute selected. Try creating or selecting a commute first.",
-      card: null,
-      suggestions: []
-    };
-  }
-  
   // Route handlers by intent
   switch (intent) {
     case 'transfer_feasibility':
+      // These intents require an active commute
+      if (!commute) {
+        return {
+          text: "I don't see a saved commute selected. Try creating or selecting a commute first.",
+          card: null,
+          suggestions: []
+        };
+      }
       return handleTransferFeasibility(commute, now, deps);
     
     case 'missed_train':
+      // This intent can resolve commute from context
       return handleMissedTrain(commute, now, deps);
     
     case 'arrival_time':
-      return handleArrivalTime(commute, now, deps);
-    
     case 'transfer_buffer':
-      return handleTransferBuffer(commute, now, deps);
-    
     case 'platform_info':
-      return handlePlatformInfo(commute, now, deps);
+      // These intents require an active commute
+      if (!commute) {
+        return {
+          text: "I don't see a saved commute selected. Try creating or selecting a commute first.",
+          card: null,
+          suggestions: []
+        };
+      }
+      if (intent === 'arrival_time') return handleArrivalTime(commute, now, deps);
+      if (intent === 'transfer_buffer') return handleTransferBuffer(commute, now, deps);
+      if (intent === 'platform_info') return handlePlatformInfo(commute, now, deps);
+      break;
     
     case 'help':
       return handleHelp();
@@ -225,12 +490,47 @@ function handleTransferFeasibility(commute, now, deps) {
 }
 
 /**
- * Handle missed train questions
+ * Handle missed train questions with context-aware inference
  */
 function handleMissedTrain(commute, now, deps) {
   const { ScheduleService, commutePlan, selectLegDepartures, calculateJourneyMetrics } = deps;
   
-  if (!commute || !commute.legs || !commute.legs[0]) {
+  // Try to resolve context from saved commutes if no explicit commute provided
+  let resolvedContext = null;
+  
+  if (!commute) {
+    // No explicit commute - try to infer from saved data
+    resolvedContext = resolveMissedTrainContext(now, deps, null);
+    
+    if (!resolvedContext) {
+      // No commutes scheduled today
+      const relevantCommutes = resolveRelevantCommutes(now, deps);
+      const { getSavedCommutes } = deps;
+      const allCommutes = getSavedCommutes ? getSavedCommutes() : [];
+      
+      if (allCommutes.length === 0) {
+        return {
+          text: "I don't see any saved commutes. Create a commute first so I can help you with alternatives.",
+          card: null,
+          suggestions: []
+        };
+      }
+      
+      const today = getDayName(now);
+      return {
+        text: `I don't see any commutes scheduled for ${today}. Which saved commute are you referring to?`,
+        card: null,
+        suggestions: allCommutes.slice(0, 3).map(c => `My ${c.name} commute`)
+      };
+    }
+    
+    commute = resolvedContext.commute;
+  } else {
+    // Explicit commute provided - infer which leg
+    resolvedContext = resolveMissedTrainContext(now, deps, commute);
+  }
+  
+  if (!resolvedContext || !commute || !commute.legs || !commute.legs[0]) {
     return {
       text: "I need a saved commute to find alternatives.",
       card: null,
@@ -238,46 +538,55 @@ function handleMissedTrain(commute, now, deps) {
     };
   }
   
-  // For multi-leg commutes, ask which leg was missed (unless it's obvious)
-  if (commute.legs.length > 1) {
-    // Check if question is ambiguous
-    // TODO: Parse "I missed my PATH" or "I missed my light rail" to identify leg
-    // For now, provide clarification with suggestions
-    
+  // Check confidence in the inference
+  const { legIndex, confidence, departure, alternatives } = resolvedContext;
+  
+  // If confidence is low and there are clear alternatives, ask for clarification
+  if (confidence === 'low' && alternatives && alternatives.length > 0 && commute.legs.length > 1) {
     const originalMetrics = calculateJourneyMetrics ? calculateJourneyMetrics(commute, 0, now) : null;
-    const leg0Info = ScheduleService.describeService(commute.legs[0].serviceId);
-    const leg1Info = ScheduleService.describeService(commute.legs[1].serviceId);
+    const options = [];
     
-    // Build clarification options
-    const leg0Time = originalMetrics && originalMetrics.firstDep ? formatTime(originalMetrics.firstDep) : '';
-    const leg1Time = originalMetrics && originalMetrics.secondDep ? formatTime(originalMetrics.secondDep) : '';
+    // Build options for each leg
+    for (let i = 0; i < commute.legs.length; i++) {
+      const legInfo = ScheduleService.describeService(commute.legs[i].serviceId);
+      let legTime = '';
+      if (i === 0 && originalMetrics?.firstDep) {
+        legTime = formatTime(originalMetrics.firstDep);
+      } else if (i === 1 && originalMetrics?.secondDep) {
+        legTime = formatTime(originalMetrics.secondDep);
+      }
+      
+      const optionText = `${legInfo?.operatorName || 'train'} from ${legInfo?.originName || commute.legs[i].station}${legTime ? ', ' + legTime : ''}`;
+      options.push({
+        text: optionText,
+        suggestion: `I missed my ${legInfo?.operatorName || 'train from ' + (legInfo?.originName || commute.legs[i].station)}`
+      });
+    }
     
-    const leg0Option = `${leg0Info?.operatorName || 'train'} from ${leg0Info?.originName || commute.legs[0].station}${leg0Time ? ', ' + leg0Time : ''}`;
-    const leg1Option = `${leg1Info?.operatorName || 'train'} from ${leg1Info?.originName || commute.legs[1].station}${leg1Time ? ', ' + leg1Time : ''}`;
+    const optionsText = options.map((o, i) => `• **${o.text}**`).join('\n');
+    const suggestions = options.map(o => o.suggestion);
     
-    // For this MVP, ask for clarification and suggest specific questions
     return {
-      text: `Which train did you miss? Your commute has two legs:\n\n• **${leg0Option}**\n• **${leg1Option}**\n\nTry asking "I missed my ${leg0Info?.operatorName || 'first train'}" or "I missed my ${leg1Info?.operatorName || 'second train'}".`,
+      text: `I see multiple possible trains around this time. Which one did you miss?\n\n${optionsText}`,
       card: null,
-      suggestions: [
-        `I missed my ${leg0Info?.operatorName || 'first train'}`,
-        `I missed my ${leg1Info?.operatorName || 'second train'}`
-      ]
+      suggestions
     };
   }
   
-  // Single-leg commute: no ambiguity
-  const legIndex = 0;
+  // High confidence or single-leg: proceed with the inferred leg
+  // legIndex already destructured from resolvedContext above
   const leg = commute.legs[legIndex];
   const serviceId = leg.serviceId;
   
-  // Get the PLANNED departure for this commute (not current time)
-  let plannedDeparture;
-  if (legIndex === 0 && commutePlan) {
-    const plan = commutePlan(commute, now);
-    if (plan && plan.feasible && plan.board) {
-      plannedDeparture = plan.board;
-    }
+  // Use the inferred planned departure
+  const plannedDeparture = resolvedContext.departure;
+  
+  // Build assumption statement for high-confidence auto-inference
+  let assumptionPrefix = '';
+  if (confidence === 'high' && commute.legs.length > 1) {
+    const serviceInfo = ScheduleService.describeService(serviceId);
+    const timeStr = plannedDeparture ? formatTime(plannedDeparture) : '';
+    assumptionPrefix = `Assuming you missed your **${timeStr}** ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}**. `;
   }
   
   // If we don't have a planned departure, use current time as fallback
@@ -322,7 +631,15 @@ function handleMissedTrain(commute, now, deps) {
     const nextTime = formatTime(nextTrain.when);
     const delayMin = Math.round((nextTrain.when - plannedDeparture) / 60000);
     
-    explanation = `You missed the **${missedTime}** ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}**. The next departure is at **${nextTime}**`;
+    // Start with assumption prefix if auto-inferred multi-leg
+    if (assumptionPrefix) {
+      // Assumption already states what was missed, go straight to next train
+      explanation = assumptionPrefix;
+      explanation += `The next departure is at **${nextTime}**`;
+    } else {
+      // No assumption, state what was missed
+      explanation = `You missed the **${missedTime}** ${serviceInfo?.operatorName || 'train'} from **${serviceInfo?.originName || leg.station}**. The next departure is at **${nextTime}**`;
+    }
     if (nextTrain.headsign) {
       explanation += ` toward ${nextTrain.headsign}`;
     }
@@ -415,10 +732,24 @@ function handleMissedTrain(commute, now, deps) {
     dataSource: getDataSourceLabel(commute, deps)
   };
   
+  // Build correction suggestions for multi-leg
+  const suggestions = [];
+  if (commute.legs.length > 1) {
+    // Offer correction options for other legs
+    for (let i = 0; i < commute.legs.length; i++) {
+      if (i !== legIndex) {
+        const otherLegInfo = ScheduleService.describeService(commute.legs[i].serviceId);
+        suggestions.push(`Actually, I missed my ${otherLegInfo?.operatorName || 'other train'}`);
+      }
+    }
+  }
+  suggestions.push("What time will I arrive?");
+  suggestions.push("Can I make my connection?");
+  
   return {
     text: explanation,
     card: card,
-    suggestions: ["Can I make my connection?", "What time will I arrive?"]
+    suggestions
   };
 }
 
