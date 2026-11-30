@@ -77,12 +77,26 @@ function calculateProximityScore(departureTime, now) {
 // ===========================================================================
 
 /**
+ * Check if today is a weekday (Mon-Fri)
+ */
+function isWeekday(date) {
+  const day = date.getDay();
+  return day >= 1 && day <= 5; // 1=Monday, 5=Friday
+}
+
+/**
  * Resolve relevant commutes from saved data based on current day/time
+ * SCOPE: Monday-Friday only for MVP
  */
 function resolveRelevantCommutes(now, deps) {
   const { getSavedCommutes } = deps;
   
   if (!getSavedCommutes) {
+    return [];
+  }
+  
+  // MVP scope: weekdays only
+  if (!isWeekday(now)) {
     return [];
   }
   
@@ -171,6 +185,7 @@ function inferMissedLeg(commute, now, deps) {
     legIndex: best.legIndex,
     confidence,
     departure: best.departure,
+    proximityScore: best.proximityScore,
     reason: `proximity-${confidence}`,
     alternatives: candidates.slice(1)
   };
@@ -499,6 +514,15 @@ function handleMissedTrain(commute, now, deps) {
   let resolvedContext = null;
   
   if (!commute) {
+    // Check if weekend (MVP scope: weekdays only)
+    if (!isWeekday(now)) {
+      return {
+        text: "Automatic commute assistance currently supports Monday–Friday journeys.",
+        card: null,
+        suggestions: ["Help"]
+      };
+    }
+    
     // No explicit commute - try to infer from saved data
     resolvedContext = resolveMissedTrainContext(now, deps, null);
     

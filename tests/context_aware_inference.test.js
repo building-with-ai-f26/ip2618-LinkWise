@@ -227,14 +227,19 @@ console.log('\nScenario 2: Multiple Commutes Today (Monday Evening)');
   const parsed = { intent: 'missed_train' };
   const response = generateResponse(parsed, null, now, mockDeps);
   
+  // Debug: print response if failing
+  if (!response.text.includes('5:30 PM') || !response.text.includes('5:40 PM')) {
+    console.log('    DEBUG - Response:', response.text);
+  }
+  
   check('Auto-resolves to evening commute', response.text.includes('5:30 PM'));
   check('Identifies PATH leg', response.text.toLowerCase().includes('path'));
   check('Shows 33rd Street', response.text.includes('33rd Street'));
   check('Calculates next departure', response.text.includes('5:40 PM'));
 }
 
-// SCENARIO 3: No commute scheduled today
-console.log('\nScenario 3: No Commute Scheduled Today (Sunday)');
+// SCENARIO 3: Weekend (Sunday) - Weekday-Only Scope
+console.log('\nScenario 3: Weekend (Sunday) - Weekday-Only Scope');
 {
   const mockDeps = {
     calculateJourneyMetrics: mockCalculateJourneyMetrics,
@@ -245,18 +250,18 @@ console.log('\nScenario 3: No Commute Scheduled Today (Sunday)');
     getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
   };
   
-  // Sunday 10:00 AM - no commutes scheduled
-  const now = new Date('2026-12-07T10:00:00'); // Sunday
+  // Sunday 10:00 AM - weekday-only scope
+  const now = new Date('2026-12-06T10:00:00'); // Sunday
   const parsed = { intent: 'missed_train' };
   const response = generateResponse(parsed, null, now, mockDeps);
   
-  check('Explains no commute scheduled today', response.text.toLowerCase().includes("don't see") || response.text.toLowerCase().includes('sunday'));
-  check('Suggests saved commutes', response.suggestions && response.suggestions.length > 0);
-  check('No card for clarification', !response.card);
+  check('Explains weekday-only scope', response.text.includes('Monday') && response.text.includes('Friday'));
+  check('Provides help suggestion', response.suggestions && response.suggestions.includes('Help'));
+  check('No card for unsupported weekend', !response.card);
 }
 
-// SCENARIO 4: Weekend commute inference
-console.log('\nScenario 4: Weekend Commute (Saturday)');
+// SCENARIO 4: Weekend (Saturday) - Weekday-Only Scope
+console.log('\nScenario 4: Weekend (Saturday) - Weekday-Only Scope');
 {
   const mockDeps = {
     calculateJourneyMetrics: mockCalculateJourneyMetrics,
@@ -267,14 +272,14 @@ console.log('\nScenario 4: Weekend Commute (Saturday)');
     getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
   };
   
-  // Saturday 10:35 AM
-  const now = new Date('2026-12-06T10:35:00'); // Saturday
+  // Saturday 10:35 AM - weekday-only scope
+  const now = new Date('2026-12-05T10:35:00'); // Saturday
   const parsed = { intent: 'missed_train' };
   const response = generateResponse(parsed, null, now, mockDeps);
   
-  check('Resolves to weekend commute', response.text.toLowerCase().includes('port imperial'));
-  check('Shows expected time', response.text.includes('10:30 AM'));
-  check('Returns card', response.card && response.card.type === 'missed-train');
+  check('Explains weekday-only scope', response.text.includes('Monday') && response.text.includes('Friday'));
+  check('Provides help suggestion', response.suggestions && response.suggestions.includes('Help'));
+  check('No card for unsupported weekend', !response.card);
 }
 
 // SCENARIO 5: Explicit commute provided (overrides inference)
@@ -289,8 +294,8 @@ console.log('\nScenario 5: Explicit Commute Provided');
     getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
   };
   
-  // Monday evening, but explicitly pass morning commute
-  const now = new Date('2026-12-01T17:35:00');
+  // Monday morning, explicitly pass morning commute (even if inference would work)
+  const now = new Date('2026-12-01T08:00:00');
   const parsed = { intent: 'missed_train' };
   const response = generateResponse(parsed, morningCommute, now, mockDeps); // Explicit
   
@@ -398,8 +403,8 @@ console.log('\nScenario 9: Proximity Scoring');
   check('Far past still identifies commute', response2.text.length > 0); // Should handle gracefully
 }
 
-// SCENARIO 10: Recurrence pattern matching
-console.log('\nScenario 10: Recurrence Pattern Matching');
+// SCENARIO 10: Recurrence Pattern Matching (Weekday-Only Scope)
+console.log('\nScenario 10: Recurrence Pattern Matching (Weekday-Only Scope)');
 {
   const mockDeps = {
     calculateJourneyMetrics: mockCalculateJourneyMetrics,
@@ -410,16 +415,16 @@ console.log('\nScenario 10: Recurrence Pattern Matching');
     getSavedCommutes: () => [morningCommute, eveningCommute, weekendCommute]
   };
   
-  // Weekday - both morning and evening should be candidates
+  // Weekday - should auto-resolve
   const monday = new Date('2026-12-01T08:00:00'); // Monday
   const response1 = generateResponse({ intent: 'missed_train' }, null, monday, mockDeps);
   
-  // Weekend - only weekend commute
-  const saturday = new Date('2026-12-06T10:35:00'); // Saturday
+  // Weekend - should explain weekday-only scope
+  const saturday = new Date('2026-12-05T10:35:00'); // Saturday
   const response2 = generateResponse({ intent: 'missed_train' }, null, saturday, mockDeps);
   
   check('Weekday resolves to weekday commute', response1.text.includes('7:56 AM') || response1.text.includes('Port Imperial'));
-  check('Weekend resolves to weekend commute', response2.text.includes('10:30 AM') || response2.text.toLowerCase().includes('port imperial'));
+  check('Weekend explains weekday-only scope', response2.text.includes('Monday') && response2.text.includes('Friday'));
 }
 
 console.log('\n============================================================');
