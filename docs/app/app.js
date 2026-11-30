@@ -1426,6 +1426,28 @@ function renderCountdown() {
           </div>`;
         journeyPanel = journeyPanelHtml(bd, destLabel, isDemo ? 'demo' : 'scheduled');
       }
+    } else if (c.legs.length >= 2) {
+      // Build 4 Fix: Simplified journey summary for fixed/next_available multi-leg commutes
+      const leg1Dep = primary?.when;
+      const leg1Arr = primary?.arr;
+      const transferStation = info?.destinationName || 'transfer';
+      
+      if (leg1Dep) {
+        const tiles = [];
+        
+        // Always show first leg departure
+        tiles.push(`<div class="jsum-i"><div class="jsum-k">Depart Leg 1</div><div class="jsum-v">${fmtClock(leg1Dep)}</div></div>`);
+        
+        // Show transfer arrival if available
+        if (leg1Arr) {
+          tiles.push(`<div class="jsum-i"><div class="jsum-k">Transfer at</div><div class="jsum-v">${fmtClock(leg1Arr)}</div></div>`);
+        }
+        
+        // Hero tile: Multi-leg journey indicator
+        tiles.push(`<div class="jsum-i jsum-hero"><div class="jsum-k">Journey</div><div class="jsum-v">Leg 1 of ${c.legs.length}</div></div>`);
+        
+        summaryHtml = `<div class="jsum jsum-simple">${tiles.join('')}</div>`;
+      }
     }
   }
 

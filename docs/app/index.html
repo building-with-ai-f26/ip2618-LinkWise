@@ -141,6 +141,9 @@
     .jsum-u { font-size: 11px; font-weight: 700; color: var(--muted); margin-left: 2px; }
     .jsum-early { color: var(--success); font-size: 15px; font-weight: 800; }
     @media (max-width: 380px) { .jsum { grid-template-columns: repeat(2, 1fr); } }
+    /* Simplified journey summary for fixed/next_available modes (Build 4 final fix) */
+    .jsum-simple { grid-template-columns: repeat(3, 1fr); }
+    @media (max-width: 380px) { .jsum-simple { grid-template-columns: repeat(2, 1fr); } }
     .cd-op-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--op, var(--brand)); box-shadow: 0 0 10px var(--op, var(--brand)); }
     .cd-headline { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin: 6px 0 2px; opacity: 0.8; }
     .state-comfy .cd-headline { color: #0f766e; }
