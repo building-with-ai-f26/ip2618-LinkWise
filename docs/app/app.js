@@ -29,6 +29,7 @@ let activeCommuteId = null;   // currently shown commute (session)
 let activeLegIndex = 0;       // which leg of the active commute is in focus
 let legBoarded = [];          // per-leg boarded train {when, arr} captured as the rider advances
 let tickHandle = null;        // setInterval handle for the 1s countdown
+let activeTab = 'today';      // Build 5 Phase 2: 'today' | 'commutes' | 'ask' -- navigation shell only
 
 // ---- Robust helpers: never fail silently -----------------------------------
 
@@ -1304,7 +1305,10 @@ function renderDashboard() {
       <button class="pill-btn ghost" id="exploreBtn">Explore</button>
     </div>
     <div class="featured-label">Featured journey · <strong>${featuredName}</strong></div>`;
-  el('commutesBtn').addEventListener('click', openCommutesDrawer);
+  // Routed through switchTab() (not openCommutesDrawer() directly) so the
+  // new bottom-nav's "Commutes" tab stays highlighted correctly regardless
+  // of which entry point the rider uses (Build 5 Phase 2).
+  el('commutesBtn').addEventListener('click', () => switchTab('commutes'));
   el('exploreBtn').addEventListener('click', openExploreDrawer);
 }
 
@@ -1789,6 +1793,106 @@ function renderAll() {
 }
 
 // ===========================================================================
+//  Build 5 Phase 2: App shell navigation (Today / Commutes / Ask).
+//
+//  This is ONLY a thin visibility/trigger layer over the EXISTING screens:
+//  switchTab() shows/hides the existing #view-today content, and opens/
+//  closes the EXISTING drawer and chat panel via their own existing
+//  functions. It does not re-render or redesign any of the three screens.
+//  Because nothing is destroyed/recreated on tab switch, chat history,
+//  onboarding drafts, and the dashboard's live countdown all persist
+//  automatically across tab changes.
+// ===========================================================================
+
+// Human-readable local date for the header, e.g. "Tuesday, Dec 1".
+function headerDateLabel(now) {
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${days[now.getDay()]}, ${months[now.getMonth()]} ${now.getDate()}`;
+}
+
+// Simple time-of-day greeting. Never claims live/verified status (e.g. never
+// "On time") -- purely a local-clock-based greeting, matching Part 3/4's
+// explicit "contextual greeting" requirement without inventing data.
+function headerGreeting(now) {
+  const h = now.getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+// Render the persistent purple header's date + title, based on the active tab.
+function renderHeader() {
+  const dateEl = el('headerDate');
+  const titleEl = el('headerTitle');
+  if (!dateEl || !titleEl) return;
+  const now = new Date();
+  dateEl.textContent = headerDateLabel(now);
+  if (activeTab === 'today') {
+    titleEl.textContent = headerGreeting(now);
+  } else if (activeTab === 'commutes') {
+    titleEl.textContent = 'Your commutes';
+  } else if (activeTab === 'ask') {
+    titleEl.textContent = 'Commute assistant';
+  }
+}
+
+// Switch the active tab: updates nav highlighting + header, shows the Today
+// view or opens the existing Commutes drawer / Ask chat panel. Reused by the
+// nav buttons AND by the pre-existing FAB/drawer triggers, so there is only
+// ever ONE source of truth for "which tab is active" and no duplicate active
+// chat widgets or inconsistent nav highlighting.
+function switchTab(tab) {
+  activeTab = tab;
+
+  const todayView = el('view-today');
+  if (todayView) todayView.classList.toggle('active', tab === 'today');
+
+  const navTodayBtn = el('navTodayBtn'), navCommutesBtn = el('navCommutesBtn'), navAskBtn = el('navAskBtn');
+  if (navTodayBtn) navTodayBtn.setAttribute('aria-selected', String(tab === 'today'));
+  if (navCommutesBtn) navCommutesBtn.setAttribute('aria-selected', String(tab === 'commutes'));
+  if (navAskBtn) navAskBtn.setAttribute('aria-selected', String(tab === 'ask'));
+
+  // Commutes: reuse the EXISTING drawer open/close functions unchanged.
+  const drawerEl = el('drawer');
+  if (tab === 'commutes') {
+    openCommutesDrawer();
+  } else if (drawerEl && drawerEl.classList.contains('open')) {
+    closeDrawer();
+  }
+
+  // Ask: reuse the EXISTING chat panel open/close logic unchanged. Guarded
+  // so this never fights with the floating FAB's own click handler --
+  // both paths converge on the same copilotOpen/panel.style.display state.
+  const panel = el('copilot-panel');
+  if (tab === 'ask') {
+    if (panel && panel.style.display !== 'flex') {
+      copilotOpen = true;
+      panel.style.display = 'flex';
+      showWelcomeMessage();
+      window.posthog && posthog.capture('opened_copilot');
+    }
+  } else if (panel && panel.style.display === 'flex') {
+    copilotOpen = false;
+    panel.style.display = 'none';
+  }
+
+  renderHeader();
+}
+
+function initAppShell() {
+  const navTodayBtn = el('navTodayBtn'), navCommutesBtn = el('navCommutesBtn'), navAskBtn = el('navAskBtn');
+  if (navTodayBtn) navTodayBtn.addEventListener('click', () => switchTab('today'));
+  if (navCommutesBtn) navCommutesBtn.addEventListener('click', () => switchTab('commutes'));
+  if (navAskBtn) navAskBtn.addEventListener('click', () => switchTab('ask'));
+
+  // First-run (no saved non-demo commute): land on Commutes/setup instead of
+  // an empty Today screen, per Part 4's explicit first-run requirement.
+  const userCommutes = commutes.filter(c => !isDemoCommute(c));
+  switchTab(userCommutes.length === 0 ? 'commutes' : 'today');
+}
+
+// ===========================================================================
 //  Minimal onboarding — create & name a commute with multiple legs.
 // ===========================================================================
 
@@ -2091,6 +2195,11 @@ async function init() {
 
   // Build 5: Initialize Connection Copilot chat interface
   initCopilot();
+
+  // Build 5 Phase 2: initialize the app shell (header + bottom nav). Must
+  // run after loadCommutes()/renderAll()/initCopilot() so it can correctly
+  // detect first-run and wire the already-rendered nav/drawer/chat elements.
+  initAppShell();
 }
 
 // ===========================================================================
@@ -2114,18 +2223,21 @@ function initCopilot() {
     return;
   }
 
-  // Toggle panel
+  // Toggle panel. Routed through switchTab() (Build 5 Phase 2) so the
+  // bottom-nav's "Ask" tab stays correctly highlighted/un-highlighted
+  // regardless of which entry point (FAB or nav tab) opened the chat --
+  // there is only ever one open/closed state, never duplicate widgets.
   fab.addEventListener('click', () => {
-    copilotOpen = !copilotOpen;
-    panel.style.display = copilotOpen ? 'flex' : 'none';
     if (copilotOpen) {
+      switchTab('today');
+    } else {
+      switchTab('ask');
       input.focus();
-      showWelcomeMessage();
-      window.posthog && posthog.capture('opened_copilot');
     }
   });
 
   closeBtn.addEventListener('click', () => {
+    switchTab('today');
     copilotOpen = false;
     panel.style.display = 'none';
   });

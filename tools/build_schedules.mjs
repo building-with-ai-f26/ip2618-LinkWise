@@ -374,15 +374,22 @@ function main() {
     sourceUrl: NJT_FEED, fetchedAt: now,
     disclaimer: 'SCHEDULED published HBLR timetable times. Not real-time; not a live prediction.',
     attribution: 'Data obtained from NJ TRANSIT and redistributed by LinkWise. May not be real-time. Not licensed or endorsed by NJ TRANSIT.',
+    // Privacy (matches the Build 4 fix already applied to the public
+    // demo_schedule.json): this sample must use a GENERIC destination, not
+    // a specific real institution/personal destination. Found and fixed
+    // during Build 5 Phase 2's AGENTS.md §3a privacy check -- this tool had
+    // never received the same fix, so every local regeneration silently
+    // reintroduced a personal-looking sample into the git-ignored (but
+    // still locally-present) output file.
     sampleCommutes: [{
-      id: 'monday_nyu_flagship',
+      id: 'monday_demo_flagship',
       scheduleMode: 'arrive_by',
       arrivalGoal: '10:30',
       arrivalBuffer: 10,
       walkMinutes: 10,
-      destinationLabel: 'NYU',
+      destinationLabel: 'Destination',
       recurringDays: [1],
-      name: 'Monday: Port Imperial \u2192 NYU (9th St, Scheduled)',
+      name: 'Monday: Port Imperial \u2192 Destination (9th St, Scheduled)',
       legs: [
         { serviceId: 'hblr_port_imperial_to_hblr_hoboken', preferredTime: 'next' },
         { serviceId: 'path_hoboken_to_path_9th', preferredTime: 'next' }

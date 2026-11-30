@@ -53,33 +53,104 @@
   <style>
     :root {
       --bg-top: #fdf8ef;
-      --bg-bot: #f5ead6;
+      --bg-bot: #f1f1f4;
       --card: #ffffff;
-      --card-2: #f7f0e3;
-      --border: #e7dcc7;
-      --text: #231d33;
+      --card-2: #f7f6fa;
+      --border: #e3e1e8;
+      --text: #1c1726;
       --muted: #6c6578;
-      --brand: #6D28D9;     /* electric violet — primary brand color */
-      --brand-2: #8B5CF6;   /* lighter violet for gradients */
+      /* Build 5 Phase 2: NYU-purple design system (replaces the prior electric
+         violet #6D28D9 / cream-background / gradient rule -- see AGENTS.md
+         rule 11). Solid backgrounds, white cards, thin neutral borders, no
+         decorative gradients. */
+      --brand: #57068C;     /* NYU purple — primary brand color */
+      --brand-2: #8900E1;   /* accent purple — secondary actions, highlights */
       --hblr: #fb7185;      /* coral — Hudson-Bergen Light Rail */
       --path: #3b82f6;      /* blue — PATH */
       --success: #14b8a6;   /* bright teal — successful connections */
       --comfy: #14b8a6;
       --soon: #f59e0b;
       --go: #ef4444;
+      --header-h: 92px;     /* purple header height, used to offset content */
+      --nav-h: 64px;        /* bottom nav height, used to offset content */
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    :focus-visible { outline: 2px solid var(--brand-2); outline-offset: 2px; }
     body {
       margin: 0;
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
       font-feature-settings: 'cv11' 1; /* Inter curved-tail 'l' */
       color: var(--text);
       line-height: 1.5;
-      background: radial-gradient(1200px 600px at 50% -10%, #fffdf8 0%, var(--bg-top) 45%, var(--bg-bot) 100%);
-      background-attachment: fixed;
+      /* Solid background, no decorative gradient (Phase 2 brand update). */
+      background: var(--bg-bot);
       min-height: 100vh;
     }
-    .wrap { max-width: 560px; margin: 0 auto; padding: 22px 16px 80px; }
+    .wrap { max-width: 560px; margin: 0 auto; padding: 22px 16px calc(var(--nav-h) + 24px + env(safe-area-inset-bottom, 0px)); }
+
+    /* ===========================================================================
+       Build 5 Phase 2: App shell -- purple header + bottom tab navigation.
+       This is ONLY the visual/navigation shell: it shows/hides the EXISTING
+       dashboard/countdown, My Commutes drawer, and Ask chat panel. None of
+       those three screens are redesigned in this phase.
+       =========================================================================== */
+    .app-header {
+      background: var(--brand);
+      color: #fff;
+      padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px) * 0);
+      padding-top: calc(14px + env(safe-area-inset-top, 0px));
+      min-height: var(--header-h);
+      box-sizing: border-box;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .app-header-text { min-width: 0; }
+    .app-header-date { font-size: 13px; opacity: 0.85; margin: 0 0 2px; }
+    .app-header-title { font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -0.01em; line-height: 1.25; }
+    .app-header-avatar {
+      flex: none; width: 36px; height: 36px; border-radius: 50%;
+      background: var(--brand-2);
+      display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px;
+      margin-top: 2px;
+    }
+
+    .bottom-nav {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 200;
+      display: flex;
+      background: var(--card);
+      border-top: 1px solid var(--border);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      box-shadow: 0 -2px 8px rgba(0,0,0,0.04);
+    }
+    .nav-tab {
+      flex: 1 1 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 3px;
+      min-height: var(--nav-h);
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 8px 4px;
+    }
+    .nav-tab svg { width: 22px; height: 22px; }
+    .nav-tab[aria-selected="true"] { color: var(--brand); font-weight: 800; }
+    .nav-tab:focus-visible { outline: 2px solid var(--brand-2); outline-offset: -2px; }
+
+    .tab-view { display: none; }
+    .tab-view.active { display: block; }
+
+    /* Desktop adaptation: center the header/nav content to match .wrap's
+       reading width instead of stretching full browser width. */
+    @media (min-width: 600px) {
+      .app-header-inner, .app-header { max-width: 560px; margin: 0 auto; }
+      .bottom-nav { max-width: 560px; margin: 0 auto; border-left: 1px solid var(--border); border-right: 1px solid var(--border); border-radius: 14px 14px 0 0; }
+    }
 
     /* Brand */
     .brand { display: flex; align-items: center; gap: 11px; margin-bottom: 4px; }
@@ -137,7 +208,7 @@
     /* At-a-glance journey summary (PRIMARY FOCUS — Build 4 UX fix) */
     .jsum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0 10px; }
     .jsum-i { background: var(--card-2); border: 1px solid var(--border); border-radius: 14px; padding: 12px 8px; }
-    .jsum-hero { background: rgba(124,58,237,.14); border-color: rgba(124,58,237,.4); border-width: 2px; }
+    .jsum-hero { background: rgba(87,6,140,.14); border-color: rgba(87,6,140,.4); border-width: 2px; }
     .jsum-k { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
     .jsum-v { font-size: 20px; font-weight: 900; color: var(--text); margin-top: 3px; }
     .jsum-hero .jsum-v { color: var(--brand); font-size: 24px; }
@@ -156,7 +227,7 @@
     .cd-timer {
       font-size: 36px; line-height: 1.1; font-weight: 800; letter-spacing: -0.02em;
       font-variant-numeric: tabular-nums; margin: 2px 0 6px; color: var(--brand);
-      text-shadow: 0 1px 12px rgba(124,58,237,.12);
+      text-shadow: 0 1px 12px rgba(87,6,140,.12);
     }
     @media (min-width: 420px) { .cd-timer { font-size: 40px; } }
     /* Longer h:mm:ss countdowns shrink slightly */
@@ -254,7 +325,7 @@
     /* Prominent total-journey time + compact map + full-journey breakdown */
     .cd-total {
       margin: 10px auto 2px; display: inline-block; font-size: 15px; color: var(--text);
-      background: rgba(124,58,237,.1); border: 1px solid rgba(124,58,237,.35);
+      background: rgba(87,6,140,.1); border: 1px solid rgba(87,6,140,.35);
       padding: 7px 14px; border-radius: 999px; font-weight: 600;
     }
     .cd-total strong { color: var(--brand); font-size: 17px; }
@@ -290,19 +361,19 @@
       font-size: 12px; font-weight: 700; padding: 5px 11px; border-radius: 999px;
       background: var(--card-2); border: 1px solid var(--border); color: var(--muted);
     }
-    .leg-pill.on { background: rgba(124,58,237,.14); border-color: var(--brand); color: var(--brand); }
+    .leg-pill.on { background: rgba(87,6,140,.14); border-color: var(--brand); color: var(--brand); }
 
     .cd-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
     .cd-note { font-size: 11.5px; color: var(--muted); margin: 14px 0 0; }
 
-    /* Buttons */
+    /* Buttons (Phase 2: solid background, no decorative gradient; minimal shadow) */
     .btn {
       width: 100%; padding: 15px; font-size: 16px; font-weight: 800; color: #fff;
       border: none; border-radius: 14px; cursor: pointer;
-      background: linear-gradient(135deg, var(--brand) 0%, var(--brand-2) 100%);
-      box-shadow: 0 6px 18px rgba(124,58,237,0.32);
+      background: var(--brand);
+      box-shadow: 0 2px 8px rgba(87,6,140,0.18);
     }
-    .btn:active { transform: translateY(1px); }
+    .btn:active { transform: translateY(1px); background: var(--brand-2); }
     .btn-ghost {
       background: transparent; color: var(--brand);
       border: 1px solid var(--border); box-shadow: none;
@@ -327,12 +398,12 @@
     /* ===== Onboarding sheet ===== */
     #sheet {
       position: fixed; inset: 0; background: rgba(40,30,20,.45); backdrop-filter: blur(3px);
-      display: none; align-items: flex-end; justify-content: center; z-index: 50;
+      display: none; align-items: flex-end; justify-content: center; z-index: 250; /* above .bottom-nav (200) while open */
     }
     #sheet.open { display: flex; }
     #drawer {
       position: fixed; inset: 0; background: rgba(40,30,20,.45); backdrop-filter: blur(3px);
-      display: none; align-items: flex-end; justify-content: center; z-index: 50;
+      display: none; align-items: flex-end; justify-content: center; z-index: 250; /* above .bottom-nav (200) while open */
     }
     #drawer.open { display: flex; }
     .sheet-panel {
@@ -358,7 +429,7 @@
       flex: 1 1 auto; min-width: 42px; padding: 10px 4px; font-size: 13px; font-weight: 700; cursor: pointer;
       background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; color: var(--muted);
     }
-    .day-toggle.on { background: rgba(124,58,237,.14); border-color: var(--brand); color: var(--brand); }
+    .day-toggle.on { background: rgba(87,6,140,.14); border-color: var(--brand); color: var(--brand); }
     .legs-edit { margin: 4px 0 12px; }
     .leg-edit { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 10px; }
     .leg-edit-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 14px; margin-bottom: 10px; }
@@ -379,13 +450,13 @@
     }
     .welcome-note {
       font-size: 13px; color: var(--muted); line-height: 1.6; margin: 0;
-      padding: 16px; background: rgba(124,58,237,.08); border-radius: 12px;
-      border: 1px solid rgba(124,58,237,.2);
+      padding: 16px; background: rgba(87,6,140,.08); border-radius: 12px;
+      border: 1px solid rgba(87,6,140,.2);
     }
     .btn-primary {
       background: var(--brand); color: white; font-weight: 700;
     }
-    .btn-primary:active { background: #6d28d9; }
+    .btn-primary:active { background: var(--brand-2); }
 
     /* Toast notifications */
     .toast {
@@ -411,24 +482,27 @@
     /* Build 5: Connection Copilot Chat Interface */
     .copilot-fab {
       position: fixed;
-      bottom: 24px;
-      right: 24px;
+      /* Build 5 Phase 2: raised to clear the new fixed bottom-nav (prevents
+         overlapping content). Kept functional (not removed) until the Ask
+         tab is validated -- see AGENTS.md Phase 5/6 notes. */
+      bottom: calc(var(--nav-h) + 16px + env(safe-area-inset-bottom, 0px));
+      right: 20px;
       width: 56px;
       height: 56px;
       border-radius: 28px;
       background: var(--brand);
       color: #fff;
       border: none;
-      box-shadow: 0 4px 12px rgba(109, 40, 217, 0.3);
+      box-shadow: 0 4px 12px rgba(87,6,140, 0.3);
       display: grid;
       place-items: center;
       cursor: pointer;
       transition: all 0.2s ease;
-      z-index: 100;
+      z-index: 150;
     }
     .copilot-fab:hover {
       background: var(--brand-2);
-      box-shadow: 0 6px 16px rgba(109, 40, 217, 0.4);
+      box-shadow: 0 6px 16px rgba(87,6,140, 0.4);
       transform: scale(1.05);
     }
     .copilot-fab:active {
@@ -448,7 +522,7 @@
       box-shadow: 0 8px 24px rgba(35, 29, 51, 0.15);
       display: flex;
       flex-direction: column;
-      z-index: 101;
+      z-index: 250; /* above .bottom-nav (200) while open */
     }
 
     .copilot-header {
@@ -484,7 +558,7 @@
       transition: all 0.2s ease;
     }
     .copilot-close:hover {
-      background: rgba(109, 40, 217, 0.1);
+      background: rgba(87,6,140, 0.1);
       color: var(--brand);
     }
 
@@ -605,7 +679,7 @@
       transition: all 0.2s ease;
     }
     .copilot-suggestion:hover {
-      background: rgba(109, 40, 217, 0.1);
+      background: rgba(87,6,140, 0.1);
       border-color: var(--brand);
       color: var(--brand);
     }
@@ -670,7 +744,17 @@
   </style>
 </head>
 <body>
-  <div class="wrap">
+  <!-- Build 5 Phase 2: persistent purple header (date + contextual title). -->
+  <header id="app-header" class="app-header">
+    <div class="app-header-text">
+      <p class="app-header-date" id="headerDate"></p>
+      <h1 class="app-header-title" id="headerTitle">LinkWise</h1>
+    </div>
+    <div class="app-header-avatar" aria-hidden="true">L</div>
+  </header>
+
+  <!-- TODAY tab view: existing dashboard + countdown, unchanged. -->
+  <div class="wrap tab-view active" id="view-today">
     <div class="brand">
       <div class="logo">L</div>
       <h1>LinkWise</h1>
@@ -687,6 +771,24 @@
     <!-- Countdown: the centerpiece -->
     <section id="countdown"></section>
   </div>
+
+  <!-- Build 5 Phase 2: bottom tab navigation. Switches between the EXISTING
+       Today view, My Commutes drawer, and Ask chat panel -- none of the
+       three are redesigned in this phase. -->
+  <nav class="bottom-nav" role="tablist" aria-label="Main navigation">
+    <button class="nav-tab" id="navTodayBtn" role="tab" aria-selected="true" aria-controls="view-today">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+      Today
+    </button>
+    <button class="nav-tab" id="navCommutesBtn" role="tab" aria-selected="false" aria-controls="drawer">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+      Commutes
+    </button>
+    <button class="nav-tab" id="navAskBtn" role="tab" aria-selected="false" aria-controls="copilot-panel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+      Ask
+    </button>
+  </nav>
 
   <!-- Onboarding sheet -->
   <div id="sheet">
