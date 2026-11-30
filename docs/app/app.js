@@ -1117,18 +1117,21 @@ function renderDashboard() {
     box.innerHTML = `
       <div class="welcome">
         <h1>LinkWise</h1>
-        <p class="welcome-lead">Plan your commute and catch your next connection.</p>
+        <p class="welcome-lead">Understand your multi-leg transit connections. See departure times, arrivals, total duration, and transfers in one view.</p>
         <div class="welcome-actions">
-          <button class="btn btn-primary" id="welcomeCreateBtn">Create my commute</button>
-          <button class="btn btn-ghost" id="welcomeExploreBtn">Try a live example</button>
+          <button class="btn btn-primary" id="welcomeSampleBtn">Try a sample journey</button>
+          <button class="btn btn-ghost" id="welcomeExploreBtn">Explore live MTA data</button>
         </div>
         <p class="welcome-note">
-          <strong>📱 Saved on this device only.</strong>
+          <strong>Demo vs Live:</strong> Sample journey uses simulated NJ corridor data for demonstration. Live MTA feed shows real-time subway predictions.
         </p>
       </div>`;
-    el('welcomeCreateBtn').addEventListener('click', openOnboarding);
+    el('welcomeSampleBtn').addEventListener('click', function() {
+      // "Try a sample journey" pre-fills the Port Imperial → Hoboken → 33rd St demo route
+      openSampleJourney();
+    });
     el('welcomeExploreBtn').addEventListener('click', function() {
-      // "Try a live example" directly opens the MTA LIVE demo
+      // "Explore live MTA data" directly opens the MTA LIVE demo
       activateCommute('live_api_demo');
     });
     
@@ -1590,6 +1593,26 @@ function openOnboarding() {
     arrivalBuffer: 10,
     walkMinutes: 0,
     legs: [{ serviceId: ScheduleService.services[0].id, preferredTime: 'next' }]
+  };
+  renderOnboarding();
+  el('sheet').classList.add('open');
+}
+
+// Pre-fill a sample demo journey (Port Imperial → Hoboken → 33rd St)
+// User must explicitly save it; this does NOT auto-add to My Commutes.
+function openSampleJourney() {
+  draft = {
+    _editId: null,
+    name: 'Sample Journey',
+    recurringDays: [1, 2, 3, 4, 5], // Weekdays
+    scheduleMode: 'arrive_by',
+    arrivalGoal: '10:30',
+    arrivalBuffer: 10,
+    walkMinutes: 10,
+    legs: [
+      { serviceId: 'hblr_port_imperial_to_hblr_hoboken', preferredTime: 'next' },
+      { serviceId: 'path_hoboken_to_path_33rd', preferredTime: 'next' }
+    ]
   };
   renderOnboarding();
   el('sheet').classList.add('open');

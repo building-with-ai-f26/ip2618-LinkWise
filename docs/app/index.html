@@ -131,31 +131,34 @@
     .cd-leg { font-size: 12px; color: var(--muted); letter-spacing: .02em; display: flex; align-items: center; gap: 8px; justify-content: center; flex-wrap: wrap; }
     .cd-op { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 700; margin: 6px 0 2px; }
 
-    /* At-a-glance journey summary (the few-second read) */
-    .jsum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 12px 0 6px; }
-    .jsum-i { background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 8px 4px; }
-    .jsum-hero { background: rgba(124,58,237,.1); border-color: rgba(124,58,237,.3); }
-    .jsum-k { font-size: 10px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .02em; }
-    .jsum-v { font-size: 17px; font-weight: 800; color: var(--text); margin-top: 2px; }
-    .jsum-hero .jsum-v { color: var(--brand); }
-    .jsum-u { font-size: 10px; font-weight: 700; color: var(--muted); margin-left: 2px; }
-    .jsum-early { color: var(--success); font-size: 13px; }
+    /* At-a-glance journey summary (PRIMARY FOCUS — Build 4 UX fix) */
+    .jsum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0 10px; }
+    .jsum-i { background: var(--card-2); border: 1px solid var(--border); border-radius: 14px; padding: 12px 8px; }
+    .jsum-hero { background: rgba(124,58,237,.14); border-color: rgba(124,58,237,.4); border-width: 2px; }
+    .jsum-k { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
+    .jsum-v { font-size: 20px; font-weight: 900; color: var(--text); margin-top: 3px; }
+    .jsum-hero .jsum-v { color: var(--brand); font-size: 24px; }
+    .jsum-u { font-size: 11px; font-weight: 700; color: var(--muted); margin-left: 2px; }
+    .jsum-early { color: var(--success); font-size: 15px; font-weight: 800; }
     @media (max-width: 380px) { .jsum { grid-template-columns: repeat(2, 1fr); } }
     .cd-op-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--op, var(--brand)); box-shadow: 0 0 10px var(--op, var(--brand)); }
-    .cd-headline { font-size: 14px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; margin: 2px 0 0; }
+    .cd-headline { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin: 6px 0 2px; opacity: 0.8; }
     .state-comfy .cd-headline { color: #0f766e; }
     .state-soon  .cd-headline { color: #b45309; }
     .state-go    .cd-headline { color: #b91c1c; }
+    /* Countdown timer (SECONDARY — Build 4 UX fix: demoted from 76-88px to 36-40px) */
     .cd-timer {
-      font-size: 76px; line-height: 1.02; font-weight: 900; letter-spacing: -0.03em;
-      font-variant-numeric: tabular-nums; margin: 2px 0 4px; color: var(--brand);
-      text-shadow: 0 2px 22px rgba(124,58,237,.18);
+      font-size: 36px; line-height: 1.1; font-weight: 800; letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums; margin: 2px 0 6px; color: var(--brand);
+      text-shadow: 0 1px 12px rgba(124,58,237,.12);
     }
-    @media (min-width: 420px) { .cd-timer { font-size: 88px; } }
-    /* Longer h:mm:ss countdowns shrink so they never overflow the card. */
-    .cd-timer.long { font-size: 50px; }
-    @media (min-width: 420px) { .cd-timer.long { font-size: 58px; } }
-    .cd-sub { font-size: 14px; color: var(--muted); }
+    @media (min-width: 420px) { .cd-timer { font-size: 40px; } }
+    /* Longer h:mm:ss countdowns shrink slightly */
+    .cd-timer.long { font-size: 32px; }
+    @media (min-width: 420px) { .cd-timer.long { font-size: 36px; } }
+    /* Build 4 UX: Make departure/arrival times more prominent */
+    .cd-sub { font-size: 15px; color: var(--text); font-weight: 600; margin-bottom: 8px; }
+    .cd-sub strong { color: var(--brand); font-weight: 800; }
     .cd-arr { color: var(--success); font-weight: 700; }
     .tight { font-size: 10px; font-weight: 800; color: #b45309; background: rgba(245,158,11,.16); border: 1px solid rgba(245,158,11,.5); border-radius: 999px; padding: 1px 6px; text-transform: uppercase; letter-spacing: .03em; }
 
@@ -372,8 +375,8 @@
       <div class="logo">L</div>
       <h1>LinkWise</h1>
     </div>
-    <p class="tagline">Plan recurring trips, catch your next connection</p>
-    <span class="mock-pill">Prototype · SIMULATED demo corridor + LIVE MTA example</span>
+    <p class="tagline">Understand your connections with real transit data</p>
+    <span class="mock-pill">Prototype · DEMO simulated NJ route + LIVE MTA feed</span>
 
     <!-- Dashboard: saved commutes + suggestion + manual switch -->
     <section id="dashboard"></section>
