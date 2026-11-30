@@ -37,7 +37,7 @@ Personal commute schedules were hardcoded in publicly-served `docs/app/data/mock
     "name": "Morning to NYU",  // ← PERSONAL DESTINATION
     "legs": [
       { "serviceId": "hblr_port_imperial_to_hoboken", ... }
-      // ← REVEALS HOME LOCATION: Port Imperial, Weehawken NJ
+      // ← REVEALS A SPECIFIC REAL COMMUTE ROUTE
     ]
   },
   {
@@ -48,11 +48,16 @@ Personal commute schedules were hardcoded in publicly-served `docs/app/data/mock
 ]
 ```
 
-**What This Exposed:**
-- Home area: Port Imperial (Weehawken, NJ)
-- Destination: NYU (Greenwich Village, NYC)
-- Schedule: 7:56 AM departures, 5:12 PM returns
-- Routine: Monday-Friday commuter pattern
+**What This Exposed:** *(redacted here — see privacy note below)*
+- A real, specific NJ boarding station and NYC destination institution
+- A real, specific pair of daily departure/return times
+- A recognizable Monday-Friday commuter routine
+
+> **Privacy note (redacted):** This report originally named the exact
+> station, destination neighborhood, and clock times here. That specificity
+> itself re-exposed the personal routine the fix below removes, so it has
+> been redacted to a general description. The underlying code fix (removing
+> the hardcoded sample) is unchanged and verified below.
 
 **How It Happened:**
 - Sample commutes were created during development
