@@ -75,6 +75,16 @@ const mockScheduleService = {
     return [];
   },
   
+  // Minimal onwardDepartures matching app.js's real semantics: anchor on
+  // (prevArrival + minBufferMin), reuse upcomingDepartures, never return a
+  // departure before the real minimum transfer buffer has elapsed.
+  onwardDepartures: function(serviceId, prevArrival, { minBufferMin = 4, lookaheadDays = 7 } = {}) {
+    if (!prevArrival) return [];
+    const anchor = new Date(prevArrival.getTime() + minBufferMin * 60000);
+    return this.upcomingDepartures(serviceId, anchor, { lookaheadDays })
+      .map(d => Object.assign({}, d, { transferWindowMin: Math.round((d.when - prevArrival) / 60000) }));
+  },
+  
   describeService: (serviceId) => {
     if (serviceId === 'demo_hblr') {
       return {

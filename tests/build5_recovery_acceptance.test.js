@@ -335,6 +335,41 @@ console.log('\nAcceptance 9: Full correction flow (PATH inferred -> corrected to
   check('Step 2 returns a real missed-train card', resp2.card && resp2.card.type === 'missed-train');
 }
 
+// ===========================================================================
+// ACCEPTANCE TEST 10 (Tuesday MVP Part 1, Validation 2)
+// Clearly distinguish station arrival from destination arrival. A rider's
+// own validated walking-time estimate must be correctly included (it was
+// previously silently discarded due to a c.walk/c.walkMinutes field-name
+// mismatch); with NO walking estimate, the result must be explicitly
+// labeled as a station arrival, never presented as if it were an office/
+// classroom arrival.
+// ===========================================================================
+console.log('\nAcceptance 10: Station arrival vs destination arrival is explicit and honest');
+{
+  const now = new Date('2026-12-07T07:00:00');
+  
+  // No walking estimate provided (the common/default case).
+  const noWalkCommute = Object.assign({}, morningCommute, { id: 'cmt_no_walk', scheduleMode: 'arrive_by', arrivalGoal: '09:00', walkMinutes: 0 });
+  sandbox.__setCommutes([noWalkCommute]);
+  const metricsNoWalk = calculateJourneyMetrics(noWalkCommute, 0, now);
+  check('No walking estimate -> explicitly flagged as station-only arrival', metricsNoWalk && metricsNoWalk.arrivalIsStationOnly === true);
+  check('No walking estimate -> finalArr equals the real station arrival (reachStation)', 
+    metricsNoWalk && metricsNoWalk.reachStation && metricsNoWalk.finalArr.getTime() === metricsNoWalk.reachStation.getTime());
+  
+  // A validated, user-provided walking estimate IS entered.
+  const withWalkCommute = Object.assign({}, morningCommute, { id: 'cmt_with_walk', scheduleMode: 'arrive_by', arrivalGoal: '09:00', walkMinutes: 7 });
+  sandbox.__setCommutes([withWalkCommute]);
+  const metricsWithWalk = calculateJourneyMetrics(withWalkCommute, 0, now);
+  check('A real user-provided walking estimate is NOT discarded (the fixed field-name bug)', 
+    metricsWithWalk && metricsWithWalk.reachStation && metricsWithWalk.finalArr.getTime() === metricsWithWalk.reachStation.getTime() + 7 * 60000);
+  check('With a validated walking estimate -> no longer flagged as station-only', metricsWithWalk && metricsWithWalk.arrivalIsStationOnly === false);
+  
+  // The copilot's wording must match this same distinction.
+  const deps = makeDeps({ getSavedCommutes: () => [noWalkCommute], activeCommuteId: 'cmt_no_walk', activeLegIndex: 0, legBoarded: [] });
+  const resp = generateResponse(parseIntent('What time will I arrive?'), noWalkCommute, now, deps);
+  check('Copilot explicitly says "at the station" when no walking estimate exists', resp.text.toLowerCase().includes('at the station'));
+}
+
 console.log('\n============================================================');
 console.log(`Total: ${testsPassed + testsFailed} tests | ${testsPassed} passed | ${testsFailed} failed`);
 console.log('============================================================\n');

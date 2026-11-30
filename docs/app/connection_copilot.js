@@ -854,7 +854,16 @@ function handleMissedTrain(commute, now, deps, rawText) {
     // connection using THAT leg (legIndex + 1), never a hardcoded legs[1].
     if (nextTrain.arr) {
       const downstreamLeg = commute.legs[nextLegIndex];
-      const connectingDeps = ScheduleService.upcomingDepartures(downstreamLeg.serviceId, nextTrain.arr, { lookaheadDays: 1 });
+      // Use onwardDepartures (transfer-aware, enforces the real minimum
+      // transfer buffer), NOT plain upcomingDepartures anchored exactly at
+      // the arrival instant -- found via real-schedule GATE 1 validation:
+      // a PATH train arriving Hoboken at 5:27 PM and an HBLR ALSO departing
+      // Hoboken at 5:27 PM is a zero-minute transfer, not a real, makeable
+      // connection. onwardDepartures defaults to the same
+      // MIN_TRANSFER_BUFFER_MIN already enforced everywhere else in the
+      // app (e.g. calculateJourneyMetrics), so this can never again
+      // "reuse a connection that departs too early."
+      const connectingDeps = ScheduleService.onwardDepartures(downstreamLeg.serviceId, nextTrain.arr, { lookaheadDays: 1 });
       if (connectingDeps && connectingDeps.length > 0) {
         const connecting = connectingDeps[0];
         if (connecting.arr) {
@@ -1000,7 +1009,13 @@ function handleArrivalTime(commute, now, deps) {
     durationText = `${mins} minutes`;
   }
   
-  const explanation = `You'll arrive at **${arrivalTime}**. Total journey time: **${durationText}**.`;
+  // Part 1 Validation 2: never describe a station arrival as if it were
+  // arrival at the rider's actual destination (office/classroom/etc.)
+  // unless a validated, user-provided walking estimate was included.
+  const arrivalPhrase = metrics.arrivalIsStationOnly
+    ? `You'll arrive at the station at **${arrivalTime}**`
+    : `You'll arrive at **${arrivalTime}**`;
+  const explanation = `${arrivalPhrase}. Total journey time: **${durationText}**.`;
   
   // dataSource reflects ALL legs that contributed to this final arrival
   // (Priority 4), not just leg 0.
@@ -1008,6 +1023,7 @@ function handleArrivalTime(commute, now, deps) {
   const card = {
     type: 'arrival',
     arriveAt: arrivalTime,
+    stationOnly: !!metrics.arrivalIsStationOnly,
     totalMin: totalMin,
     departAt: metrics.firstDep ? formatTime(metrics.firstDep) : null,
     dataSource: getDataSourceLabel(commute, deps, allLegIndices)

@@ -74,6 +74,17 @@ const mockScheduleService = {
     ];
     return departures;
   },
+  // Minimal onwardDepartures matching app.js's real semantics: anchor on
+  // (prevArrival + minBufferMin), reuse upcomingDepartures, never return a
+  // departure before the real minimum transfer buffer has elapsed.
+  onwardDepartures: function(serviceId, prevArrival, opts) {
+    const o = opts || {};
+    const minBufferMin = o.minBufferMin == null ? 4 : o.minBufferMin;
+    if (!prevArrival) return [];
+    const anchor = new Date(prevArrival.getTime() + minBufferMin * 60000);
+    return this.upcomingDepartures(serviceId, anchor, o)
+      .map(function(d) { return Object.assign({}, d, { transferWindowMin: Math.round((d.when - prevArrival) / 60000) }); });
+  },
   describeService: (serviceId) => {
     return {
       operatorName: 'HBLR',
@@ -492,6 +503,61 @@ console.log('\nAdditional Correction Phrasings (aliases and non-"missed" wording
   check('"I missed my HBLR instead" recognized', parseIntent('I missed my HBLR instead').intent === 'missed_train');
   check('Plain "I missed my PATH" still works (no regression)', parseIntent('Actually, I missed my PATH').intent === 'missed_train');
   check('Unrelated "help" still classified correctly (no regression)', parseIntent('help').intent === 'help');
+}
+
+console.log('\nTuesday MVP Part 1 Validation 1: Never reuse a too-early connection:');
+{
+  // Engineered scenario: the missed leg's replacement arrives at the
+  // transfer station at the SAME minute a connecting departure exists on
+  // the timetable -- a real zero-minute "transfer" that cannot actually be
+  // made. Found via real PATH/HBLR schedule testing (a PATH arriving
+  // Hoboken 5:27 PM paired with an HBLR ALSO departing Hoboken 5:27 PM).
+  const zeroBufferCommute = {
+    id: 'cmt_zero_buffer', name: 'Zero Buffer Test', recurringDays: [1,2,3,4,5],
+    legs: [
+      { serviceId: 'test_leg0', preferredTime: 'next' },
+      { serviceId: 'test_leg1', preferredTime: 'next' }
+    ]
+  };
+  const zeroBufferDeps = {
+    calculateJourneyMetrics: function() {
+      return { finalArr: new Date('2026-01-01T17:39:00') }; // "originally planned" arrival
+    },
+    legStatus: function() { return 'SCHEDULED'; },
+    commutePlan: function() { return { feasible: true, board: new Date('2026-01-01T17:04:00') }; },
+    getSavedCommutes: function() { return [zeroBufferCommute]; },
+    suggestCommuteId: function() { return 'cmt_zero_buffer'; },
+    activeCommuteId: 'cmt_zero_buffer', activeLegIndex: 0, legBoarded: [],
+    ScheduleService: {
+      describeService: function(sid) {
+        return sid === 'test_leg0' ? { operatorName: 'PATH', originName: 'Origin' } : { operatorName: 'HBLR', originName: 'Hoboken' };
+      },
+      upcomingDepartures: function(sid) {
+        if (sid === 'test_leg0') {
+          // Missed the planned train; the next one arrives Hoboken at 17:27.
+          return [{ when: new Date('2026-01-01T17:12:00'), arr: new Date('2026-01-01T17:27:00') }];
+        }
+        return [];
+      },
+      // A real onwardDepartures: the ONLY timetabled HBLR at/after
+      // (17:27 + 4min buffer = 17:31) is 17:44. A departure AT 17:27 itself
+      // (zero buffer) must NEVER be returned here.
+      onwardDepartures: function(sid, prevArrival, opts) {
+        const minBufferMin = (opts && opts.minBufferMin != null) ? opts.minBufferMin : 4;
+        const anchor = new Date(prevArrival.getTime() + minBufferMin * 60000);
+        const allHblr = [
+          { when: new Date('2026-01-01T17:27:00'), arr: new Date('2026-01-01T17:39:00') }, // zero-buffer, must be excluded
+          { when: new Date('2026-01-01T17:44:00'), arr: new Date('2026-01-01T17:56:00') }  // the real, feasible one
+        ];
+        return allHblr.filter(function(d) { return d.when.getTime() >= anchor.getTime(); });
+      }
+    }
+  };
+  
+  const resp = generateResponse({ intent: 'missed_train' }, zeroBufferCommute, new Date('2026-01-01T17:00:00'), zeroBufferDeps);
+  check('Does NOT reuse the zero-buffer 5:27 PM connection', resp.card && resp.card.updatedArrival !== '5:39 PM');
+  check('Correctly finds the real feasible 5:44 PM connection, arriving 5:56 PM', resp.card && resp.card.updatedArrival === '5:56 PM');
+  check('Arrival delay (17 min) correctly differs from departure delay (8 min)', resp.card && resp.card.departureDelay === 8 && resp.card.arrivalDelay === 17);
 }
 
 // ===========================================================================

@@ -1126,9 +1126,16 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
   const firstDep = sel.deps && sel.deps[0];
   if (!firstDep) return null;
 
-  // For arrive_by mode, use the existing comprehensive journey breakdown
+  // For arrive_by mode, use the existing comprehensive journey breakdown.
+  // BUG FIX (Part 1 Validation 2): this previously read `c.walk`, a field
+  // that does not exist on any real persisted commute (the actual field,
+  // set by the onboarding "Walking time (min)" input, is `walkMinutes`) --
+  // so a rider's own validated walking estimate was silently discarded and
+  // `journeyBreakdown` always fell back to 0. Fixed to read the real field
+  // via the existing commuteWalkMinutes() helper.
   if (mode === 'arrive_by' && sel.plan && sel.plan.feasible) {
-    const bd = journeyBreakdown(c, sel.plan, c.walk);
+    const walkMin = commuteWalkMinutes(c);
+    const bd = journeyBreakdown(c, sel.plan, walkMin);
     if (bd) {
       return {
         mode: 'arrive_by',
@@ -1139,7 +1146,14 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
         legs: bd.legs,
         transfers: bd.transfers,
         breakdown: bd,
-        hasFullData: true
+        hasFullData: true,
+        // Part 1 Validation 2: explicitly distinguish "arrived at the
+        // station" from "arrived at your actual destination" -- true
+        // whenever no validated/user-provided walking estimate exists
+        // (walkMin === 0), so finalArr must never be presented as if it
+        // were an office/classroom arrival without onward travel.
+        arrivalIsStationOnly: !(walkMin > 0),
+        reachStation: bd.reachStation
       };
     }
   }
@@ -1199,6 +1213,11 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
         comfortable: comfortable,
         tight: tight,
         hasFullData: !!(secondDep.arr), // true if we have actual final arrival, not approximation
+        // Part 1 Validation 2: fixed/next_available mode has no walking-time
+        // concept at all -- finalArr is always the last leg's STATION
+        // arrival, never a destination arrival. Always true here.
+        arrivalIsStationOnly: true,
+        reachStation: finalArr,
         leg0Info: leg0Info,
         leg1Info: leg1Info
       };
@@ -1220,7 +1239,8 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
     }
   }
 
-  // Single-leg journey or insufficient data
+  // Single-leg journey or insufficient data. No walking-time concept here
+  // either -- always a station arrival (Part 1 Validation 2).
   return {
     mode: mode,
     firstDep: firstDep.when,
@@ -1228,7 +1248,9 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
     finalArr: firstDep.arr || firstDep.when,
     totalMin: firstDep.arr ? Math.round((firstDep.arr - firstDep.when) / 60000) : null,
     hasFullData: !!firstDep.arr,
-    singleLeg: true
+    singleLeg: true,
+    arrivalIsStationOnly: true,
+    reachStation: firstDep.arr || firstDep.when
   };
 }
 
@@ -1556,7 +1578,7 @@ function renderCountdown() {
             <span class="js-value">${dayLabel !== 'Today' ? dayLabel + ', ' : ''}${fmtClock(metrics.firstDep)}</span>
           </div>
           ${metrics.finalArr ? `<div class="js-row">
-            <span class="js-label">Final arrival</span>
+            <span class="js-label">${metrics.arrivalIsStationOnly ? 'Station arrival' : 'Final arrival'}</span>
             <span class="js-value">${fmtClock(metrics.finalArr)}</span>
           </div>` : ''}
           ${metrics.totalMin ? `<div class="js-row">
