@@ -854,15 +854,23 @@ function commutePlan(commute, now) {
       return Object.assign({ feasible: true, date, isToday: d === 0, board: b.when, finalArrive: null, plan: null }, base);
     }
     // next_available
+    // BUG FIX (Phase 3 final data correction, Issue 2 root cause): when
+    // d === 0, ScheduleService.upcomingDepartures(leg0, now) searches its OWN
+    // multi-day window (default lookaheadDays: 7) and happily returns a
+    // departure on a LATER day if none remain today -- so `deps.length` being
+    // non-empty did NOT mean a departure exists TODAY. Combined with the
+    // `isToday: d === 0` label below, this wrongly reported a tomorrow (or
+    // later) departure as "today" (found via findReturnCommute()'s new
+    // recurrence check: a morning-only commute whose last today departure had
+    // already passed was still reported isToday:true, with `board` actually
+    // being tomorrow's train). Constraining the d === 0 lookup to
+    // lookaheadDays: 0 makes it correctly report "nothing left today" and let
+    // the outer day loop (d = 1, 2, ...) find the real next day -- which
+    // already correctly sets isToday: false.
     const deps = ScheduleService.isLive(leg0)
       ? legDepartures(commute.legs[0], now)
-      : ScheduleService.upcomingDepartures(leg0, d === 0 ? now : midnightOf(date));
+      : ScheduleService.upcomingDepartures(leg0, d === 0 ? now : midnightOf(date), d === 0 ? { lookaheadDays: 0 } : undefined);
     if (!deps.length) continue;
-    // BUG FIX (Build 5 browser-level integration check): isToday must reflect
-    // the actual day offset found (d === 0), matching the arrive_by/fixed
-    // branches above. It was previously hardcoded to `true`, which could
-    // make suggestCommuteId() wrongly treat a commute whose next available
-    // departure is several days out as if it were happening today.
     return Object.assign({ feasible: true, date, isToday: d === 0, board: deps[0].when, finalArrive: null, plan: null }, base);
   }
   return Object.assign({
@@ -1163,7 +1171,38 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
   if (c.legs.length >= 2) {
     const leg0Info = ScheduleService.describeService(c.legs[0].serviceId);
     const leg1Info = ScheduleService.describeService(c.legs[1].serviceId);
-    
+
+    // BUG FIX (Phase 3 final data correction, Issue 1): MOCK services never
+    // carry an arrival time at all -- ScheduleService.upcomingDepartures()
+    // only returns {serviceId, hhmm, when} for plain MOCK services (no
+    // dataBasis), with no `.arr` field, by design (hand-entered departure
+    // times only). Previously, when firstDep.arr was missing, execution fell
+    // all the way through to the SINGLE-LEG fallback at the bottom of this
+    // function, which (a) wrongly set singleLeg:true for a commute that
+    // actually has 2+ legs -- hiding every leg after the first from the
+    // timeline -- and (b) substituted the DEPARTURE time as the "final
+    // arrival" (`firstDep.arr || firstDep.when`), rendering an identical
+    // departure/arrival time as if it were real data. Fixed: return an
+    // explicit, honest "arrival unavailable" result that identifies EVERY
+    // real leg (so the full timeline still renders all of them) and names
+    // exactly which schedule information is missing, instead of fabricating
+    // or hiding data. (Checked BEFORE computing secondDep: without a first-leg
+    // arrival there is no valid anchor for a transfer-aware lookup anyway.)
+    if (!firstDep.arr) {
+      return {
+        mode: mode,
+        firstDep: firstDep.when,
+        firstArr: null,
+        finalArr: null,
+        totalMin: null,
+        hasFullData: false,
+        arrivalUnavailable: true,
+        arrivalUnavailableReason: `${leg0Info ? esc(leg0Info.operatorShort) : 'This service'}’s MOCK schedule lists departure times only — no published arrival time, so the connection and final arrival can’t be calculated.`,
+        legs: c.legs.map(l => ScheduleService.describeService(l.serviceId)),
+        arrivalIsStationOnly: true
+      };
+    }
+
     // Get second leg departure options. Before the rider has boarded leg 0,
     // selectLegDepartures() intentionally anchors leg 1 on the DEVICE CLOCK
     // (it answers "what would the live countdown show for leg 2 right now",
@@ -1242,16 +1281,23 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
 
   // Single-leg journey or insufficient data. No walking-time concept here
   // either -- always a station arrival (Part 1 Validation 2).
+  // BUG FIX (Phase 3 final data correction, Issue 1): this fallback is only
+  // reachable for a GENUINE single-leg commute now (the 2+-leg branch above
+  // always returns on its own). Never substitute the departure time for the
+  // final arrival when the arrival is simply unknown (e.g. MOCK data) --
+  // report it honestly instead.
   return {
     mode: mode,
     firstDep: firstDep.when,
     firstArr: firstDep.arr,
-    finalArr: firstDep.arr || firstDep.when,
+    finalArr: firstDep.arr || null,
     totalMin: firstDep.arr ? Math.round((firstDep.arr - firstDep.when) / 60000) : null,
     hasFullData: !!firstDep.arr,
     singleLeg: true,
     arrivalIsStationOnly: true,
-    reachStation: firstDep.arr || firstDep.when
+    reachStation: firstDep.arr || null,
+    arrivalUnavailable: !firstDep.arr,
+    arrivalUnavailableReason: firstDep.arr ? undefined : 'This service\u2019s schedule lists departure times only \u2014 no published arrival time is available.'
   };
 }
 
@@ -1449,19 +1495,37 @@ function sourceBadge(leg) {
 // could be wrong or encode personal assumptions), only by matching real
 // station data already in ScheduleService. Returns null (section omitted,
 // no placeholder) when no such commute is saved.
-function findReturnCommute(c) {
+//
+// BUG FIX (Phase 3 final data correction, Issue 2): a structural reverse-
+// route match alone isn't enough -- it previously ignored BOTH recurrence/
+// service date (a Monday-only reverse commute could be "found" and shown on
+// a Tuesday) AND direction-of-day (the LATER, inbound/return leg was being
+// offered as "Ride home" even when the rider was ALREADY viewing that later
+// leg, which would then incorrectly point back at the earlier, outbound
+// leg). Now requires:
+//   1. the candidate is feasible AND actually runs TODAY (commutePlan
+//      isToday) -- never a stale day's service;
+//   2. the candidate's own scheduled board time is LATER in the day than the
+//      active commute's -- i.e. only the earlier (outbound) leg ever offers
+//      a "way home" pointing to the later (inbound) leg, never the reverse.
+function findReturnCommute(c, now) {
   if (!c || !c.legs || !c.legs.length) return null;
   const firstActive = ScheduleService.describeService(c.legs[0].serviceId);
   const lastActive = ScheduleService.describeService(c.legs[c.legs.length - 1].serviceId);
   if (!firstActive || !lastActive) return null;
+  const activePlan = commutePlan(c, now);
+  if (!activePlan.feasible) return null;
   const candidates = commutes.filter(x => !isDemoCommute(x) && x.id !== c.id && x.legs && x.legs.length);
   for (const cand of candidates) {
     const firstCand = ScheduleService.describeService(cand.legs[0].serviceId);
     const lastCand = ScheduleService.describeService(cand.legs[cand.legs.length - 1].serviceId);
     if (!firstCand || !lastCand) continue;
-    if (firstCand.originName === lastActive.destinationName && lastCand.destinationName === firstActive.originName) {
-      return cand;
-    }
+    const isReverseRoute = firstCand.originName === lastActive.destinationName && lastCand.destinationName === firstActive.originName;
+    if (!isReverseRoute) continue;
+    const candPlan = commutePlan(cand, now);
+    if (!candPlan.feasible || !candPlan.isToday) continue; // must run TODAY, never a stale/other-day service
+    if (candPlan.board.getTime() <= activePlan.board.getTime()) continue; // must be the LATER, inbound leg
+    return cand;
   }
   return null;
 }
@@ -1473,7 +1537,7 @@ function findReturnCommute(c) {
 // now, shows an honest UNAVAILABLE line instead of omitting silently, so the
 // rider knows a return commute IS saved but isn't computable at this moment.
 function rideHomeHtml(c, now) {
-  const ret = findReturnCommute(c);
+  const ret = findReturnCommute(c, now);
   if (!ret) return ''; // no appropriate saved return commute -- omit entirely, no placeholder
   const sel = selectLegDepartures(ret, 0, now);
   const dep = sel.deps && sel.deps[0];
@@ -1536,6 +1600,16 @@ function buildTimelineHtml(c, metrics, destLabel) {
       if (bd.transfers[i]) rows.push(timelineTransferRow(bd.transfers[i]));
     });
     rows.push(timelineWalkRow(bd.walk, destLabel));
+  } else if (metrics.arrivalUnavailable && Array.isArray(metrics.legs)) {
+    // BUG FIX (Phase 3 final data correction, Issue 1): render EVERY real
+    // leg in the saved journey, even though arrival/transfer timing can't be
+    // computed -- never collapse a multi-leg commute down to just its first
+    // leg because a later leg's arrival time happens to be unknown.
+    metrics.legs.forEach((info, i) => {
+      if (!info) return;
+      rows.push(timelineLegRow({ short: info.operatorShort, color: info.operatorColor, origin: info.originName, dest: info.destinationName, dep: (i === 0 ? metrics.firstDep : null), arr: null }));
+      if (i < metrics.legs.length - 1) rows.push(timelineTransferRow({ station: info.destinationName }));
+    });
   } else if (metrics.hasFullData && metrics.leg0Info && metrics.leg1Info) {
     // fixed / next_available, two legs, full chronologically-valid chain.
     rows.push(timelineLegRow({ short: metrics.leg0Info.operatorShort, color: metrics.leg0Info.operatorColor, origin: metrics.leg0Info.originName, dest: metrics.leg0Info.destinationName, dep: metrics.firstDep, arr: metrics.firstArr }));
@@ -1559,13 +1633,31 @@ function buildTimelineHtml(c, metrics, destLabel) {
 // station-only arrival (no walking estimate / no arrival-goal concept in this
 // mode) -- Phase 3 confirmed decision #6. Never fabricates a deadline.
 function arrivalSummaryHtml(metrics) {
-  if (!metrics || !metrics.finalArr) return '';
+  if (!metrics) return '';
+  // BUG FIX (Phase 3 final data correction, Issue 1): when the required
+  // arrival data simply doesn't exist (e.g. MOCK departures-only schedules),
+  // say so explicitly and name what's missing -- never silently show
+  // nothing (which could look like a bug) and never substitute another time.
+  if (metrics.arrivalUnavailable) {
+    return `<div class="tc-arrival tc-arrival-unavailable"><span class="tc-arrival-label">Arrival unavailable</span></div><p class="tc-arrival-reason">${esc(metrics.arrivalUnavailableReason || 'Required schedule data is missing for a later leg.')}</p>`;
+  }
+  if (!metrics.finalArr) return '';
   if (!metrics.arrivalIsStationOnly && metrics.breakdown && Number.isFinite(metrics.breakdown.arriveEarlyMin)) {
     const early = metrics.breakdown.arriveEarlyMin;
     const spare = early >= 0 ? `${early} min to spare` : `<span class="tight">${Math.abs(early)} min LATE</span> for your target`;
     return `<div class="tc-arrival"><span class="tc-arrival-time">${fmtClock(metrics.finalArr)}</span><span class="tc-arrival-label">Arrive destination · ${spare}</span></div>`;
   }
   return `<div class="tc-arrival"><span class="tc-arrival-time">${fmtClock(metrics.finalArr)}</span><span class="tc-arrival-label">Station arrival${metrics.mode === 'arrive_by' ? ' — no walking estimate saved' : ''}</span></div>`;
+}
+
+// Phase 3 final data correction (Issue 3): the ONE place the small,
+// secondary countdown's label text is composed, used by BOTH the full
+// render (renderCountdown()) and the 1-second in-place tick update
+// (startTicking()) so the two can never drift out of sync again (the prior
+// bug: the ticker overwrote this node with the bare digits only, dropping
+// the "Leaves in" label after the very first tick).
+function countdownLabel(msAway) {
+  return `Time until departure · ${fmtCountdown(msAway)}`;
 }
 
 function renderCountdown() {
@@ -1764,7 +1856,13 @@ function renderCountdown() {
   // small countdown line when the arrival summary above doesn't already
   // cover it (leg 2+, or no metrics available), so arrival time is never
   // stated twice.
-  const curArr = (!arrivalHtml && primary.arr) ? ` · arrives ${fmtClock(primary.arr)}` : '';
+  // BUG FIX (Phase 3 final data correction, Issue 3): this used to be
+  // concatenated directly into the SAME text node the 1-second ticker
+  // rewrites (#cdTimer) -- startTicking() only ever wrote the raw countdown
+  // back into that node, so after the first tick this "arrives HH:MM" text
+  // (and the "Leaves in" label itself) silently disappeared. Rendered as
+  // its own, separate, untouched element instead.
+  const curArrLine = (!arrivalHtml && primary.arr) ? `<div class="tc-next-arr">Arrives ${fmtClock(primary.arr)}</div>` : '';
   const tight = transfer && transfer.windowMin != null && transfer.windowMin < RECOMMENDED_COMFORT_MIN;
   // Phase 3 refinement (Issue 2): "Board at"/"Toward" and the transfer/next-
   // departure rows duplicated the always-visible timeline above whenever a
@@ -1799,7 +1897,8 @@ function renderCountdown() {
       ${opRow}
       <div class="tc-next">
         <div class="tc-next-time">${fmtClock(primary.when)}</div>
-        <div class="tc-next-sub" id="cdTimer" aria-live="polite">Leaves in ${fmtCountdown(msAway)}${curArr}</div>
+        <div class="tc-next-sub" id="cdTimer" aria-live="polite">${countdownLabel(msAway)}</div>
+        ${curArrLine}
       </div>
       ${arrivalHtml}
       ${timelineHtml}
@@ -1878,8 +1977,12 @@ function startTicking() {
     if (msAway <= 0) { renderCountdown(); return; } // departure passed -> roll to next
 
     const txt = fmtCountdown(msAway);
-    timer.textContent = txt;
-    timer.classList.toggle('long', txt.length >= 7); // shrink long h:mm:ss timers
+    // BUG FIX (Phase 3 final data correction, Issue 3): use the SAME labeled
+    // text as the full render (countdownLabel()), not the bare digits --
+    // previously this wiped out the "Leaves in"/label text after the first
+    // tick, leaving an unlabeled "7:32:38".
+    timer.textContent = countdownLabel(msAway);
+    timer.classList.toggle('long', txt.length >= 7); // shrink long h:mm:ss timers (based on the raw digits' length)
 
     // Keep urgency state in sync without a full re-render.
     const card = timer.closest('.cd-card');

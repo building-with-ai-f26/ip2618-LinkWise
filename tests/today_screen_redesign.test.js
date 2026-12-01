@@ -233,26 +233,33 @@ console.log('\nTest 9: "Ride home" — only shown for a real, structurally-rever
   check('Ride home shows the saved return commute\'s own name', html.includes('Fictional Single-Leg Evening'));
   check('Ride home never says "undefined"', !html.includes('undefined'));
 
-  const ret = findReturnCommute(singleMorning);
+  const ret = findReturnCommute(singleMorning, tue(7, 30));
   check('findReturnCommute finds the real reverse-route commute', ret && ret.id === 'cmt_single_evening');
 
   // 9b: no reverse commute saved -> omitted entirely, no placeholder.
   setCommutes([singleMorning]);
   const htmlNone = rideHomeHtml(singleMorning, tue(7, 30));
   check('Ride home is OMITTED (empty string) when no reverse commute is saved -- no placeholder', htmlNone === '');
-  check('findReturnCommute returns null when no reverse commute exists', findReturnCommute(singleMorning) === null);
+  check('findReturnCommute returns null when no reverse commute exists', findReturnCommute(singleMorning, tue(7, 30)) === null);
 
   // 9c: demo-only commutes never count as a real saved return commute.
   const demoReverse = Object.assign({}, singleEvening, { id: 'cmt_demo_reverse', demo: true });
   setCommutes([singleMorning, demoReverse]);
-  check('a DEMO commute is never treated as a real saved "ride home"', findReturnCommute(singleMorning) === null);
+  check('a DEMO commute is never treated as a real saved "ride home"', findReturnCommute(singleMorning, tue(7, 30)) === null);
 
   // 9d: the ORIGINAL two-leg morning/evening commutes (Tests 1-2) are NOT an
   // exact structural reverse of each other in the mock dataset (the PATH leg
   // has no symmetric reverse service), so Ride home must be correctly omitted
   // rather than guessing a near-match.
   setCommutes([morningCommute, eveningCommute]);
-  check('an inexact/asymmetric route pair is correctly NOT treated as a reverse commute', findReturnCommute(morningCommute) === null);
+  check('an inexact/asymmetric route pair is correctly NOT treated as a reverse commute', findReturnCommute(morningCommute, tue(7, 0)) === null);
+
+  // 9e (Phase 3 final data correction, Issue 2): the EVENING leg itself must
+  // NEVER offer "Ride home" pointing back at the earlier, outbound morning
+  // leg -- you're already riding home.
+  setCommutes([singleMorning, singleEvening]);
+  check('the evening/inbound leg does not recommend the earlier morning/outbound leg as "Ride home"', findReturnCommute(singleEvening, tue(17, 0)) === null);
+  check('rideHomeHtml is correctly empty when viewing the evening/inbound leg', rideHomeHtml(singleEvening, tue(17, 0)) === '');
 }
 
 console.log('\nTest 10: Honest source labeling (sourceBadge) — LIVE / SCHEDULED / DEMO / MOCK');

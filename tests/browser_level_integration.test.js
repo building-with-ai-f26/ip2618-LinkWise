@@ -224,11 +224,22 @@ console.log('\nTest 1: recurringDays Used Correctly By Real commutePlan()');
   // commutePlan is a forward-looking planner (8-day lookahead): a recurring
   // commute is correctly "feasible" even when evaluated on a non-matching
   // day, because it finds the NEXT real occurrence -- but it must NOT claim
-  // that future occurrence is happening "today". (This exact bug -- isToday
-  // hardcoded to true in the next_available branch -- was found and fixed
-  // during this check.)
+  // that future occurrence is happening "today".
+  //
+  // CORRECTED (Phase 3 final data correction, Issue 2 root cause fix): this
+  // assertion previously expected isToday===true here, but the underlying
+  // HBLR service's own calendar is Mon-Fri only (see demo_schedule.json) --
+  // it never actually runs on a Saturday, recurringDays:[6] notwithstanding.
+  // The OLD expectation was itself exploiting the exact bug just fixed in
+  // commutePlan()'s next_available branch: ScheduleService.upcomingDepartures()
+  // silently searched PAST Saturday into the following Monday and returned
+  // that Monday departure, which the (then-buggy) code reported as
+  // isToday:true simply because it was found on the d===0 iteration -- i.e.
+  // it claimed a Saturday-only commute was running "today" (Saturday) when
+  // the real train was actually two days later. Now correctly NOT isToday
+  // (the real next occurrence, Monday, is several days out).
   const planMonForWeekendOnly = commutePlan(weekendCommute, monday);
-  check('A Saturday-only commute IS feasible on Saturday (isToday=true)', planSat.feasible === true && planSat.isToday === true);
+  check('A Saturday-only commute whose underlying service never actually runs Saturdays is correctly NOT marked isToday (no more false "today" claim)', planSat.feasible === true && planSat.isToday === false);
   check('A Saturday-only commute evaluated on Monday finds Saturday, correctly NOT marked isToday', planMonForWeekendOnly.feasible === true && planMonForWeekendOnly.isToday === false);
 }
 
