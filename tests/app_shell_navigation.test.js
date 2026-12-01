@@ -74,9 +74,9 @@ function makeFakeElement(id) {
 // Registry of every element id the real app.js's el() helper looks up,
 // pre-populated with fake elements supporting the real attributes/classes.
 const elementIds = [
-  'headerDate', 'headerTitle', 'view-today', 'navTodayBtn', 'navCommutesBtn', 'navAskBtn',
+  'headerDate', 'headerTitle', 'view-today', 'view-commutes', 'navTodayBtn', 'navCommutesBtn', 'navAskBtn',
   'drawer', 'drawerTitle', 'drawerBody', 'drawerCloseBtn', 'drawerAddBtn',
-  'sheet', 'sheetTitle', 'sheetBody',
+  'sheet', 'sheetTitle', 'sheetBody', 'commutesScreen',
   'copilot-btn', 'copilot-panel', 'copilot-close-btn', 'copilot-send-btn', 'copilot-input',
   'copilot-messages', 'copilot-suggestions',
   'dashboard', 'countdown', 'commutesBtn', 'exploreBtn'
@@ -140,7 +140,9 @@ console.log('Test 1: Three-tab navigation actually switches views');
   
   sandbox.__switchTab('commutes');
   check('Commutes tab: view-today is no longer active', !fakeElements['view-today'].classList.contains('active'));
-  check('Commutes tab: drawer is open', fakeElements['drawer'].classList.contains('open'));
+  // Build 5 Phase 4: the Commutes tab now shows the dedicated Commutes
+  // screen (#view-commutes), not the retired drawer.
+  check('Commutes tab: view-commutes is active', fakeElements['view-commutes'].classList.contains('active'));
   
   sandbox.__switchTab('ask');
   check('Ask tab: drawer is closed', !fakeElements['drawer'].classList.contains('open'));
@@ -203,7 +205,7 @@ console.log('\nTest 5: First-run (no saved commute) opens Commutes/setup, not an
   sandbox.__setCommutes([]); // no saved commutes at all
   sandbox.__initAppShell();
   check('No saved commutes -> lands on the Commutes tab', sandbox.__getActiveTab() === 'commutes');
-  check('No saved commutes -> drawer is open (setup visible)', fakeElements['drawer'].classList.contains('open'));
+  check('No saved commutes -> view-commutes is active (setup visible)', fakeElements['view-commutes'].classList.contains('active'));
 }
 
 console.log('\nTest 6: Existing saved commute compatibility -- lands on Today, not Commutes');

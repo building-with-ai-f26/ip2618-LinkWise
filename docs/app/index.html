@@ -30,7 +30,12 @@
           // Phase 3: .tc-name replaces the old .featured-label caption as the
           // place the commute name is rendered on the Today card; .tc-ridehome-label
           // carries a second saved commute's name (the return journey).
-          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label'
+          // Build 5 Phase 4: .cx-name (Commutes screen card titles) and
+          // .cx-route-text/.cx-route-sub (the vertical route timeline, which
+          // can include a rider-entered destinationLabel) carry the same
+          // kind of user-entered commute/destination data as .cmx-name did
+          // in the old drawer.
+          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label, .cx-name, .cx-route-text, .cx-route-sub'
         }
       });
       // Tester privacy notice + “Decline recording” control.
@@ -321,6 +326,44 @@
        own sections (arrival line, timeline, ride home) sit directly on the
        white card rather than inside extra boxed wrappers wherever possible. */
     .today-card { padding: 16px 16px 12px; }
+
+    /* ===== Build 5 Phase 4: Commutes screen (COMMUTES.png layout) ===== */
+    .cx-section-label { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 2px 8px; }
+    .cx-section-label:first-child { margin-top: 4px; }
+    .cx-card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px 16px; margin-bottom: 4px; }
+    /* Vertical route timeline: icon column + connecting line + label column */
+    .cx-route { display: flex; flex-direction: column; }
+    .cx-route-row { display: flex; align-items: center; gap: 12px; padding: 7px 0; position: relative; }
+    .cx-route-row:not(:last-child)::after {
+      content: ''; position: absolute; left: 11px; top: 32px; bottom: -7px; width: 1px; background: var(--border);
+    }
+    .cx-route-icon { width: 23px; height: 23px; flex: none; display: grid; place-items: center; color: var(--brand); background: var(--card); z-index: 1; }
+    .cx-route-icon svg { width: 18px; height: 18px; }
+    .cx-route-text { font-size: 15px; color: var(--text); font-weight: 600; }
+    .cx-route-sub { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+    /* Weekly schedule rows */
+    .cx-week-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+    .cx-week-row:last-child { border-bottom: none; }
+    .cx-week-day { font-size: 15px; font-weight: 700; color: var(--text); width: 42px; flex: none; }
+    .cx-week-day.off { color: var(--muted); font-weight: 600; }
+    .cx-week-times { font-size: 14.5px; color: var(--text); flex: 1 1 auto; }
+    .cx-week-times.off { color: var(--muted); }
+    .cx-week-check { width: 26px; height: 26px; flex: none; accent-color: var(--brand); cursor: pointer; }
+    /* Preferences */
+    .cx-pref-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .cx-pref-row:last-child { border-bottom: none; }
+    .cx-pref-label { font-size: 14.5px; font-weight: 700; color: var(--text); }
+    .cx-pref-value { font-size: 14.5px; color: var(--muted); font-weight: 600; }
+    .cx-pref-input { width: 72px; text-align: right; font-size: 14.5px; font-weight: 600; border: 1px solid var(--border); border-radius: 8px; padding: 5px 7px; color: var(--text); }
+    .cx-actions { display: flex; gap: 10px; margin-top: 12px; }
+    .cx-actions .link-btn { flex: none; }
+    .cx-empty { text-align: center; padding: 40px 18px; }
+    .cx-empty h2 { margin: 0 0 8px; }
+    .cx-empty p { color: var(--muted); font-size: 14px; margin: 0 0 20px; }
+    .cx-featured-badge { font-size: 10.5px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--brand); background: rgba(87,6,140,.1); border: 1px solid rgba(87,6,140,.3); border-radius: 999px; padding: 2px 8px; }
+    .cx-ambiguous-note { font-size: 12.5px; color: #b45309; background: rgba(245,158,11,.1); border: 1px solid rgba(245,158,11,.35); border-radius: 10px; padding: 10px 12px; margin: 0 0 14px; }
+    /* Simple leg-editor rows reused from the legacy sheet, restyled minimally */
+    .cx-legset-label { font-size: 12.5px; font-weight: 800; color: var(--brand); text-transform: uppercase; letter-spacing: .03em; margin: 14px 0 6px; }
     
     /* Journey summary section */
     .journey-summary { background: var(--card-2); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin: 14px 0; }
@@ -792,15 +835,22 @@
     <section id="countdown"></section>
   </div>
 
-  <!-- Build 5 Phase 2: bottom tab navigation. Switches between the EXISTING
-       Today view, My Commutes drawer, and Ask chat panel -- none of the
-       three are redesigned in this phase. -->
+  <!-- COMMUTES tab view (Build 5 Phase 4): dedicated Commutes screen,
+       replacing the old bottom-sheet drawer as the Commutes tab's content.
+       The old drawer markup/functions further below are kept, UNUSED, until
+       feature parity is independently verified (see renderCommutesScreen()
+       in app.js) -- never shown at the same time as this screen. -->
+  <div class="wrap tab-view" id="view-commutes">
+    <section id="commutesScreen"></section>
+  </div>
+
+  <!-- Build 5 Phase 2: bottom tab navigation. -->
   <nav class="bottom-nav" role="tablist" aria-label="Main navigation">
     <button class="nav-tab" id="navTodayBtn" role="tab" aria-selected="true" aria-controls="view-today">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
       Today
     </button>
-    <button class="nav-tab" id="navCommutesBtn" role="tab" aria-selected="false" aria-controls="drawer">
+    <button class="nav-tab" id="navCommutesBtn" role="tab" aria-selected="false" aria-controls="view-commutes">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
       Commutes
     </button>

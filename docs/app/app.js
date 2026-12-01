@@ -867,9 +867,19 @@ function commutePlan(commute, now) {
     // lookaheadDays: 0 makes it correctly report "nothing left today" and let
     // the outer day loop (d = 1, 2, ...) find the real next day -- which
     // already correctly sets isToday: false.
+    // Phase 4 (Commutes screen): an OPTIONAL, purely additive `departAfter`
+    // ("HH:MM") preference -- e.g. the weekly schedule's evening "leave at or
+    // after 5:00 PM" target. Absent on every pre-existing saved commute, so
+    // behavior for all of them is completely unchanged. When present, it's
+    // applied as a recurring per-day floor via the EXISTING afterTime option
+    // (already supported by ScheduleService.upcomingDepartures/_schedUpcoming)
+    // -- not a new lookup mechanism, and not a rewrite of the journey engine.
+    const afterTime = (typeof commute.departAfter === 'string' && toMinutes(commute.departAfter) != null) ? commute.departAfter : null;
     const deps = ScheduleService.isLive(leg0)
       ? legDepartures(commute.legs[0], now)
-      : ScheduleService.upcomingDepartures(leg0, d === 0 ? now : midnightOf(date), d === 0 ? { lookaheadDays: 0 } : undefined);
+      : ScheduleService.upcomingDepartures(leg0, d === 0 ? now : midnightOf(date), d === 0
+          ? Object.assign({ lookaheadDays: 0 }, afterTime ? { afterTime } : null)
+          : (afterTime ? { afterTime } : undefined));
     if (!deps.length) continue;
     return Object.assign({ feasible: true, date, isToday: d === 0, board: deps[0].when, finalArrive: null, plan: null }, base);
   }
@@ -1322,8 +1332,11 @@ function renderDashboard() {
         </p>
       </div>`;
     el('welcomeSampleBtn').addEventListener('click', function() {
-      // "Try a sample journey" pre-fills the Port Imperial → Hoboken → 33rd St demo route
-      openSampleJourney();
+      // Build 5 Phase 4: routed through the ONE Commutes setup flow (not a
+      // second, parallel onboarding path) -- pre-fills the same Port Imperial
+      // → Hoboken → 33rd St sample route.
+      switchTab('commutes');
+      openRoundTripSetup(null, { sample: true });
     });
     el('welcomeExploreBtn').addEventListener('click', function() {
       // "Explore live MTA data" directly opens the MTA LIVE demo
@@ -1342,10 +1355,20 @@ function renderDashboard() {
   
   // Returning user: Phase 3 refinement (Issue 2) removes the duplicate
   // "My Commutes" / "Explore" pill-button bar entirely -- the bottom nav's
-  // "Commutes" tab already reaches the same drawer, and "Explore" now lives
-  // as a single link inside that drawer (see renderCommutesDrawer()) instead
-  // of repeating navigation at the top of every Today render.
-  box.innerHTML = '';
+  // "Commutes" tab already reaches the Commutes screen (Phase 4), and
+  // "Explore" lives there too, instead of repeating navigation here.
+  //
+  // Phase 4 requirement 5: if several saved commutes genuinely overlap right
+  // now, say so honestly instead of silently guessing which one "wins".
+  // Does NOT change suggestCommuteId()'s existing selection -- only adds a
+  // visible, honest heads-up pointing at the Commutes screen.
+  const ambiguous = ambiguousCommutes(new Date());
+  if (ambiguous.length >= 2) {
+    const names = ambiguous.map(c => esc(c.name)).join(', ');
+    box.innerHTML = `<div class="cx-ambiguous-note">Multiple saved commutes match right now (${names}). Showing one below -- open <strong>Commutes</strong> to confirm which is featured.</div>`;
+  } else {
+    box.innerHTML = '';
+  }
 }
 
 // ---- My Commutes / Explore drawers -----------------------------------------
@@ -1448,6 +1471,504 @@ function openExploreDrawer() {
     ${rows || '<p class="hint">No demos available.</p>'}`;
   el('drawerBody').querySelectorAll('[data-view]').forEach(elm => elm.addEventListener('click', () => activateCommute(elm.getAttribute('data-view'))));
   openDrawer();
+}
+
+// ===========================================================================
+//  Build 5 Phase 4: the Commutes screen (replaces the old drawer as the
+//  Commutes tab's content). The old drawer functions above are kept defined
+//  but are no longer wired to the Commutes tab or the bottom nav -- retained
+//  only until feature parity is independently verified (per instruction),
+//  never shown at the same time as this screen (no competing commute-
+//  management UI). "Explore" still reuses the drawer sheet directly (it is a
+//  read-only demo viewer, not commute CRUD, so showing it alongside this
+//  screen is not a second management interface).
+//
+//  DATA MODEL: purely ADDITIVE. Three new OPTIONAL fields on a commute --
+//  `roundTripId` (links a morning+evening pair created here), `tripDirection`
+//  ('morning'|'evening', set only by this screen), and `departAfter`
+//  ("HH:MM", an evening "leave no earlier than" preference, read by
+//  commutePlan()'s next_available branch above). No existing field is
+//  renamed, removed, or reinterpreted; every pre-existing saved commute
+//  (missing all three) continues to load and behave EXACTLY as before --
+//  no migration function is required because there is nothing to convert.
+// ===========================================================================
+
+// Group saved (non-demo) commutes into "round trips": commutes sharing a
+// roundTripId are one trip (morning + evening); anything without one
+// (every pre-Phase-4 saved commute) is shown as its own single-leg trip.
+function roundTripsOf(list) {
+  const order = [];
+  const groups = {};
+  for (const c of list) {
+    const key = c.roundTripId || ('__single__' + c.id);
+    if (!groups[key]) { groups[key] = []; order.push(key); }
+    groups[key].push(c);
+  }
+  return order.map(key => {
+    const members = groups[key];
+    const morning = members.find(c => c.tripDirection === 'morning') || (members.length === 1 ? members[0] : null);
+    const evening = members.find(c => c.tripDirection === 'evening') || null;
+    const isRealRoundTrip = key.indexOf('__single__') !== 0;
+    return {
+      roundTripId: isRealRoundTrip ? key : null,
+      name: (morning || evening || members[0]).name,
+      morning, evening, members
+    };
+  });
+}
+
+// A small, honest icon + label row for the vertical route timeline
+// (COMMUTES.png layout). Never invents a station or connection -- every
+// label comes straight from ScheduleService.describeService() or the
+// rider's own destinationLabel.
+const CX_ICONS = {
+  origin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>',
+  transit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="12" rx="2"></rect><line x1="4" y1="11" x2="20" y2="11"></line><circle cx="8" cy="17" r="1"></circle><circle cx="16" cy="17" r="1"></circle></svg>',
+  destination: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="1"></rect><line x1="9" y1="7" x2="15" y2="7"></line><line x1="9" y1="12" x2="15" y2="12"></line></svg>'
+};
+function cxRouteRow(kind, text, sub) {
+  return `<div class="cx-route-row"><span class="cx-route-icon">${CX_ICONS[kind] || ''}</span><span><span class="cx-route-text">${esc(text)}</span>${sub ? `<br><span class="cx-route-sub">${esc(sub)}</span>` : ''}</span></div>`;
+}
+
+// Build the read-only vertical route timeline for ONE direction (morning or
+// evening) of a round trip: origin -> each real leg's operator/line -> the
+// rider's own destination label. Every row comes directly from already-
+// validated ScheduleService data or the rider's own saved destinationLabel --
+// never a guessed or invented station/connection.
+function routeTimelineHtml(commute) {
+  if (!commute || !commute.legs || !commute.legs.length) return '<p class="hint">No route configured yet.</p>';
+  const rows = [];
+  const first = ScheduleService.describeService(commute.legs[0].serviceId);
+  rows.push(cxRouteRow('origin', first ? first.originName : 'Origin'));
+  commute.legs.forEach(lg => {
+    const info = ScheduleService.describeService(lg.serviceId);
+    rows.push(cxRouteRow('transit', info ? `${info.operatorShort} to ${info.destinationName}` : 'Unknown service', info ? info.line : ''));
+  });
+  const lastInfo = ScheduleService.describeService(commute.legs[commute.legs.length - 1].serviceId);
+  const destLabel = commute.destinationLabel || (lastInfo ? lastInfo.destinationName : 'Destination');
+  rows.push(cxRouteRow('destination', destLabel));
+  return `<div class="cx-route">${rows.join('')}</div>`;
+}
+
+// Monday-first day order for display (COMMUTES.png), independent of the
+// underlying recurringDays storage (which stays getDay()-indexed, Sun=0, for
+// full backward compatibility with every pre-existing saved commute).
+const CX_WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const CX_WEEK_LABELS = { 1: 'Mon', 2: 'Tue', 3: 'Wed', 4: 'Thu', 5: 'Fri', 6: 'Sat', 0: 'Sun' };
+
+// Read-only weekly schedule rows for a round-trip CARD (not the edit form).
+// One shared morning-arrival / evening-leave-after time pair is shown per
+// enabled day (matching COMMUTES.png's example, where every enabled day
+// shows the same target) -- never a per-day fabricated time.
+function weeklyScheduleRowsHtml(trip) {
+  const recurringDays = (trip.morning && trip.morning.recurringDays) || (trip.evening && trip.evening.recurringDays) || [];
+  const morningGoal = trip.morning ? (trip.morning.arrivalGoal || null) : null;
+  const eveningAfter = trip.evening ? (trip.evening.departAfter || null) : null;
+  const rows = CX_WEEK_ORDER.map(dayNum => {
+    const on = recurringDays.includes(dayNum);
+    const label = CX_WEEK_LABELS[dayNum];
+    let times = 'No commute';
+    if (on) {
+      const parts = [];
+      if (morningGoal) parts.push(`Arrive ${fmtClock(hhmmToDate(morningGoal))}`);
+      if (eveningAfter) parts.push(`Leave after ${fmtClock(hhmmToDate(eveningAfter))}`);
+      times = parts.length ? parts.join(' \u00b7 ') : 'No target set';
+    }
+    return `<div class="cx-week-row"><span class="cx-week-day${on ? '' : ' off'}">${label}</span><span class="cx-week-times${on ? '' : ' off'}">${esc(times)}</span></div>`;
+  });
+  return rows.join('');
+}
+
+// "HH:MM" -> a Date (today's date, that time) purely for fmtClock()'s 12-hour
+// formatting -- never used for any scheduling decision.
+function hhmmToDate(hhmm) {
+  const m = toMinutes(hhmm);
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  if (m != null) d.setMinutes(m);
+  return d;
+}
+
+function preferencesRowsHtml(trip) {
+  const buffer = commuteArrivalBuffer(trip.morning || trip.evening || trip.members[0]);
+  const walk = commuteWalkMinutes(trip.morning || trip.evening || trip.members[0]);
+  return `
+    <div class="cx-pref-row"><span class="cx-pref-label">Buffer before arrival</span><span class="cx-pref-value">${buffer} min</span></div>
+    <div class="cx-pref-row"><span class="cx-pref-label">Walking time</span><span class="cx-pref-value">${walk > 0 ? walk + ' min' : 'None entered'}</span></div>`;
+}
+
+// Non-demo commutes that are BOTH feasible AND happening today, with board
+// times within a short window of each other -- i.e. genuinely ambiguous for
+// "which one is relevant right now". Used ONLY to surface an honest heads-up
+// on Today (Phase 4 requirement 5); does not change suggestCommuteId()'s
+// existing, already-tested selection behavior.
+const AMBIGUOUS_WINDOW_MIN = 20;
+function ambiguousCommutes(now) {
+  const list = commutes.filter(c => !isDemoCommute(c) && c.legs && c.legs.length);
+  const todays = list
+    .map(c => ({ c, plan: commutePlan(c, now) }))
+    .filter(x => x.plan.feasible && x.plan.isToday && x.plan.board);
+  if (todays.length < 2) return [];
+  todays.sort((a, b) => a.plan.board - b.plan.board);
+  const first = todays[0];
+  return todays
+    .filter(x => Math.abs(x.plan.board.getTime() - first.plan.board.getTime()) / 60000 <= AMBIGUOUS_WINDOW_MIN)
+    .map(x => x.c);
+}
+
+function renderCommutesScreen() {
+  const box = el('commutesScreen');
+  if (!box) return;
+  const list = commutes.filter(c => !isDemoCommute(c));
+
+  if (!list.length) {
+    box.innerHTML = `
+      <div class="cx-empty">
+        <h2>Set up your commute</h2>
+        <p>Save your route and weekly schedule once -- Today and Ask will use it automatically.</p>
+        <button class="btn" id="cxAddBtn">+ Add a commute</button>
+        <button class="btn btn-ghost" id="cxSampleBtn" style="margin-top:10px;">Use a sample round trip</button>
+      </div>`;
+    el('cxAddBtn').addEventListener('click', () => openRoundTripSetup(null));
+    el('cxSampleBtn').addEventListener('click', () => openRoundTripSetup(null, { sample: true }));
+    return;
+  }
+
+  const trips = roundTripsOf(list);
+  const cards = trips.map(trip => {
+    const featured = trip.members.some(m => m.id === activeCommuteId);
+    const routeSource = trip.morning || trip.evening;
+    return `
+      <div class="cx-card" data-trip="${esc(trip.roundTripId || trip.members[0].id)}">
+        <div class="cx-section-label" style="display:flex;align-items:center;justify-content:space-between;margin-top:0;">
+          <span class="cx-name">${esc(trip.name)}</span>
+          ${featured ? '<span class="cx-featured-badge">Default</span>' : ''}
+        </div>
+        ${routeTimelineHtml(routeSource)}
+        <div class="cx-section-label">Weekly schedule · arrive / leave</div>
+        ${weeklyScheduleRowsHtml(trip)}
+        <div class="cx-section-label">Preferences</div>
+        ${preferencesRowsHtml(trip)}
+        <div class="cx-actions">
+          <button class="link-btn" data-edit-trip="${esc(trip.roundTripId || trip.members[0].id)}">Edit</button>
+          ${!featured ? `<button class="link-btn" data-default-trip="${esc(trip.roundTripId || trip.members[0].id)}">Set as default</button>` : ''}
+          <button class="link-btn danger" data-del-trip="${esc(trip.roundTripId || trip.members[0].id)}">Delete</button>
+        </div>
+        <div class="cx-confirm" data-confirm-trip="${esc(trip.roundTripId || trip.members[0].id)}" hidden>
+          Delete “${esc(trip.name)}”? <button class="link-btn danger" data-delyes-trip="${esc(trip.roundTripId || trip.members[0].id)}">Yes, delete</button>
+          <button class="link-btn" data-delno-trip="${esc(trip.roundTripId || trip.members[0].id)}">Cancel</button>
+        </div>
+      </div>`;
+  }).join('<div style="height:14px"></div>');
+
+  box.innerHTML = `
+    ${cards}
+    <div class="cx-actions" style="margin-top:16px;flex-direction:column;">
+      <button class="btn" id="cxAddBtn">+ Add a commute</button>
+      <button class="link-btn" id="cxExploreBtn" style="margin-top:10px;">Explore live MTA demo</button>
+    </div>`;
+
+  el('cxAddBtn').addEventListener('click', () => openRoundTripSetup(null));
+  const expBtn = document.getElementById('cxExploreBtn');
+  if (expBtn) expBtn.addEventListener('click', openExploreDrawer);
+
+  box.querySelectorAll('[data-edit-trip]').forEach(b => b.addEventListener('click', () => {
+    const key = b.getAttribute('data-edit-trip');
+    const trip = trips.find(t => (t.roundTripId || t.members[0].id) === key);
+    if (trip) openRoundTripSetup(trip);
+  }));
+  box.querySelectorAll('[data-default-trip]').forEach(b => b.addEventListener('click', () => {
+    const key = b.getAttribute('data-default-trip');
+    const trip = trips.find(t => (t.roundTripId || t.members[0].id) === key);
+    if (trip) {
+      const pick = trip.morning || trip.evening || trip.members[0];
+      activateCommute(pick.id);
+      renderCommutesScreen();
+    }
+  }));
+  box.querySelectorAll('[data-del-trip]').forEach(b => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const row = box.querySelector(`[data-confirm-trip="${b.getAttribute('data-del-trip')}"]`);
+    if (row) row.hidden = false;
+  }));
+  box.querySelectorAll('[data-delno-trip]').forEach(b => b.addEventListener('click', () => {
+    const row = box.querySelector(`[data-confirm-trip="${b.getAttribute('data-delno-trip')}"]`);
+    if (row) row.hidden = true;
+  }));
+  box.querySelectorAll('[data-delyes-trip]').forEach(b => b.addEventListener('click', () => {
+    const key = b.getAttribute('data-delyes-trip');
+    const trip = trips.find(t => (t.roundTripId || t.members[0].id) === key);
+    if (trip) deleteRoundTrip(trip);
+  }));
+}
+
+// Delete every member commute of a round trip (both morning and evening, if
+// both exist) in one confirmed action -- never a silent/partial delete.
+function deleteRoundTrip(trip) {
+  const ids = trip.members.map(m => m.id);
+  commutes = commutes.filter(c => !ids.includes(c.id));
+  saveCommutes();
+  if (ids.includes(activeCommuteId)) { activeCommuteId = suggestCommuteId(new Date()); activeLegIndex = 0; legBoarded = []; }
+  renderCommutesScreen();
+  renderAll();
+}
+
+// Edit-or-open-for-this-commute entry point used by the Today card's
+// "Edit journey" link, so there is only ONE commute-editing surface in the
+// app (Phase 4 requirement 6).
+function editCommuteViaCommutesScreen(c) {
+  switchTab('commutes');
+  const trips = roundTripsOf(commutes.filter(x => !isDemoCommute(x)));
+  const trip = trips.find(t => t.members.some(m => m.id === c.id));
+  openRoundTripSetup(trip || null);
+}
+
+// Draft held while the round-trip setup sheet is open. Reuses the EXISTING
+// #sheet/#sheetBody DOM (previously driven by the legacy single-leg
+// onboarding below) -- one physical edit surface, repurposed.
+let tripDraft = null;
+
+function blankLeg() { return { serviceId: ScheduleService.services[0].id, preferredTime: 'next' }; }
+
+function openRoundTripSetup(trip, opts) {
+  opts = opts || {};
+  if (opts.sample) {
+    tripDraft = {
+      _roundTripId: null, _existingMembers: [],
+      name: 'Sample round trip',
+      destinationLabel: 'Destination',
+      recurringDays: [1, 2, 3, 4, 5],
+      arrivalGoal: '09:00', departAfter: '17:00', arrivalBuffer: 10, walkMinutes: 0,
+      morningLegs: [
+        { serviceId: 'hblr_port_imperial_to_hblr_hoboken', preferredTime: 'next' },
+        { serviceId: 'path_hoboken_to_path_33rd', preferredTime: 'next' }
+      ],
+      eveningLegs: []
+    };
+  } else if (trip) {
+    tripDraft = {
+      _roundTripId: trip.roundTripId,
+      _existingMembers: trip.members.slice(),
+      name: (trip.name || '').replace(/\s*\u00b7\s*(Morning|Evening)$/i, ''),
+      destinationLabel: (trip.morning && trip.morning.destinationLabel) || '',
+      recurringDays: ((trip.morning && trip.morning.recurringDays) || (trip.evening && trip.evening.recurringDays) || [1, 2, 3, 4, 5]).slice(),
+      arrivalGoal: (trip.morning && trip.morning.arrivalGoal) || '09:00',
+      departAfter: (trip.evening && trip.evening.departAfter) || '17:00',
+      arrivalBuffer: commuteArrivalBuffer(trip.morning || trip.evening || trip.members[0]),
+      walkMinutes: commuteWalkMinutes(trip.morning || trip.evening || trip.members[0]),
+      morningLegs: trip.morning ? trip.morning.legs.map(l => ({ serviceId: l.serviceId, preferredTime: l.preferredTime })) : [],
+      eveningLegs: trip.evening ? trip.evening.legs.map(l => ({ serviceId: l.serviceId, preferredTime: l.preferredTime })) : []
+    };
+  } else {
+    tripDraft = {
+      _roundTripId: null, _existingMembers: [],
+      name: '', destinationLabel: '',
+      recurringDays: [1, 2, 3, 4, 5],
+      arrivalGoal: '09:00', departAfter: '17:00', arrivalBuffer: 10, walkMinutes: 0,
+      morningLegs: [blankLeg()], eveningLegs: []
+    };
+  }
+  renderRoundTripSetup();
+  el('sheet').classList.add('open');
+}
+
+function closeRoundTripSetup() {
+  el('sheet').classList.remove('open');
+  tripDraft = null;
+}
+
+// One editable leg row (service picker only -- "next available train" is
+// assumed for every leg except the first, exactly like the legacy editor;
+// only existing, real services are ever offered, never invented).
+function legRowHtml(leg, i, group) {
+  return `
+    <div class="leg-edit" data-leg="${i}" data-group="${group}">
+      <div class="leg-edit-head">
+        <span>Leg ${i + 1}</span>
+        <button type="button" class="link-btn danger" data-remove-leg="${i}" data-group="${group}">Remove</button>
+      </div>
+      <label class="fld">
+        <span class="fld-k">Service</span>
+        <select data-field="serviceId" data-leg="${i}" data-group="${group}">${serviceOptions(leg.serviceId)}</select>
+      </label>
+    </div>`;
+}
+
+function renderRoundTripSetup() {
+  const body = el('sheetBody');
+  const title = document.getElementById('sheetTitle');
+  if (title) title.textContent = tripDraft._roundTripId || (tripDraft._existingMembers && tripDraft._existingMembers.length) ? 'Edit commute' : 'New commute';
+
+  const dayToggles = CX_WEEK_ORDER.map(dayNum =>
+    `<button type="button" class="day-toggle ${tripDraft.recurringDays.includes(dayNum) ? 'on' : ''}" data-day="${dayNum}">${CX_WEEK_LABELS[dayNum]}</button>`
+  ).join('');
+
+  const morningRows = tripDraft.morningLegs.map((l, i) => legRowHtml(l, i, 'morning')).join('');
+  const eveningRows = tripDraft.eveningLegs.map((l, i) => legRowHtml(l, i, 'evening')).join('');
+
+  body.innerHTML = `
+    <label class="fld">
+      <span class="fld-k">Commute name</span>
+      <input id="tdName" type="text" placeholder="e.g. Home to work" value="${esc(tripDraft.name)}" />
+    </label>
+    <label class="fld">
+      <span class="fld-k">Destination label (optional)</span>
+      <input id="tdDest" type="text" placeholder="e.g. Work" value="${esc(tripDraft.destinationLabel)}" />
+    </label>
+
+    <div class="fld">
+      <span class="fld-k">Repeats on</span>
+      <div class="day-row">${dayToggles}</div>
+      <p class="fld-hint">Tuesday is this build’s fully validated timetable-backed reference day. Other weekdays may be saved, but may not have complete schedule-backed recommendations yet.</p>
+    </div>
+
+    <div class="cx-legset-label">Morning route (arrive-by)</div>
+    <div class="legs-edit" id="tdMorningLegs">${morningRows || '<p class="hint">No morning route yet.</p>'}</div>
+    <button type="button" class="btn btn-ghost" id="tdAddMorningLeg">+ Add morning leg</button>
+    <label class="fld" style="margin-top:10px;">
+      <span class="fld-k">Desired morning arrival time</span>
+      <input id="tdArrivalGoal" type="time" value="${esc(tripDraft.arrivalGoal || '09:00')}" />
+    </label>
+
+    <div class="cx-legset-label">Evening route (leave after)</div>
+    <div class="legs-edit" id="tdEveningLegs">${eveningRows || '<p class="hint">No evening route yet.</p>'}</div>
+    <button type="button" class="btn btn-ghost" id="tdAddEveningLeg">+ Add evening leg</button>
+    <label class="fld" style="margin-top:10px;">
+      <span class="fld-k">Desired evening leave-after time</span>
+      <input id="tdDepartAfter" type="time" value="${esc(tripDraft.departAfter || '17:00')}" />
+    </label>
+
+    <div class="cx-section-label">Preferences</div>
+    <div class="fld fld-inline">
+      <label class="fld-sub"><span class="fld-k">Arrival buffer (min)</span><input id="tdBuffer" type="number" min="0" max="120" value="${Number(tripDraft.arrivalBuffer)}" /></label>
+      <label class="fld-sub"><span class="fld-k">Walking time (min)</span><input id="tdWalk" type="number" min="0" max="120" value="${Number(tripDraft.walkMinutes)}" /></label>
+    </div>
+    <p class="fld-hint">Walking time is your own estimate from the final station to your destination -- <strong>0 means none entered</strong>, not that no walk is needed. Never fabricated.</p>
+
+    <div class="sheet-actions">
+      <button type="button" class="btn" id="tdSaveBtn">Save commute</button>
+      <button type="button" class="btn btn-ghost" id="tdCancelBtn">Cancel</button>
+    </div>`;
+
+  el('tdName').addEventListener('input', e => { tripDraft.name = e.target.value; });
+  el('tdDest').addEventListener('input', e => { tripDraft.destinationLabel = e.target.value; });
+  el('tdArrivalGoal').addEventListener('input', e => { tripDraft.arrivalGoal = e.target.value; });
+  el('tdDepartAfter').addEventListener('input', e => { tripDraft.departAfter = e.target.value; });
+  const bufEl = document.getElementById('tdBuffer');
+  if (bufEl) bufEl.addEventListener('input', e => { const v = parseInt(e.target.value, 10); tripDraft.arrivalBuffer = Number.isFinite(v) ? v : 0; });
+  const walkEl = document.getElementById('tdWalk');
+  if (walkEl) walkEl.addEventListener('input', e => { const v = parseInt(e.target.value, 10); tripDraft.walkMinutes = Number.isFinite(v) ? v : 0; });
+
+  body.querySelectorAll('[data-day]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const d = +btn.getAttribute('data-day');
+      const idx = tripDraft.recurringDays.indexOf(d);
+      if (idx >= 0) tripDraft.recurringDays.splice(idx, 1); else tripDraft.recurringDays.push(d);
+      tripDraft.recurringDays.sort();
+      renderRoundTripSetup();
+    });
+  });
+
+  body.querySelectorAll('select[data-field]').forEach(sel => {
+    sel.addEventListener('change', e => {
+      const i = +sel.getAttribute('data-leg');
+      const group = sel.getAttribute('data-group');
+      const arr = group === 'morning' ? tripDraft.morningLegs : tripDraft.eveningLegs;
+      arr[i].serviceId = e.target.value;
+      arr[i].preferredTime = 'next';
+    });
+  });
+  body.querySelectorAll('[data-remove-leg]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const group = btn.getAttribute('data-group');
+      const arr = group === 'morning' ? tripDraft.morningLegs : tripDraft.eveningLegs;
+      arr.splice(+btn.getAttribute('data-remove-leg'), 1);
+      renderRoundTripSetup();
+    });
+  });
+  const addMorning = document.getElementById('tdAddMorningLeg');
+  if (addMorning) addMorning.addEventListener('click', () => { tripDraft.morningLegs.push(blankLeg()); renderRoundTripSetup(); });
+  const addEvening = document.getElementById('tdAddEveningLeg');
+  if (addEvening) addEvening.addEventListener('click', () => { tripDraft.eveningLegs.push(blankLeg()); renderRoundTripSetup(); });
+
+  el('tdSaveBtn').addEventListener('click', saveRoundTripSetup);
+  el('tdCancelBtn').addEventListener('click', closeRoundTripSetup);
+}
+
+// Persist the draft as ONE OR TWO commute records (morning arrive_by +
+// evening leave-after), sharing a roundTripId. Only ADDS/UPDATES/REMOVES the
+// specific member commutes belonging to THIS round trip -- every other saved
+// commute is untouched (no destructive migration, ever).
+function saveRoundTripSetup() {
+  const name = tripDraft.name.trim() || 'My commute';
+  const destLabel = tripDraft.destinationLabel.trim();
+  const recurringDays = tripDraft.recurringDays.slice().sort();
+  const buffer = Number.isFinite(tripDraft.arrivalBuffer) ? tripDraft.arrivalBuffer : 10;
+  const walk = Number.isFinite(tripDraft.walkMinutes) ? tripDraft.walkMinutes : 0;
+  const hasMorning = tripDraft.morningLegs.length > 0;
+  const hasEvening = tripDraft.eveningLegs.length > 0;
+
+  if (!hasMorning && !hasEvening) { closeRoundTripSetup(); return; }
+
+  const existingMorning = (tripDraft._existingMembers || []).find(m => m.tripDirection === 'morning');
+  const existingEvening = (tripDraft._existingMembers || []).find(m => m.tripDirection === 'evening');
+  const roundTripId = (hasMorning && hasEvening) ? (tripDraft._roundTripId || randId('trip_')) : tripDraft._roundTripId;
+
+  const newMembers = [];
+  if (hasMorning) {
+    newMembers.push({
+      id: (existingMorning && existingMorning.id) || randId('cmt_'),
+      name: hasEvening ? `${name} \u00b7 Morning` : name,
+      roundTripId: roundTripId || undefined,
+      tripDirection: hasEvening ? 'morning' : undefined,
+      scheduleMode: 'arrive_by',
+      arrivalGoal: tripDraft.arrivalGoal || '09:00',
+      arrivalBuffer: buffer,
+      walkMinutes: walk,
+      destinationLabel: destLabel || undefined,
+      recurringDays: recurringDays.slice(),
+      legs: tripDraft.morningLegs.map(l => ({ serviceId: l.serviceId, preferredTime: 'next' }))
+    });
+  }
+  if (hasEvening) {
+    newMembers.push({
+      id: (existingEvening && existingEvening.id) || randId('cmt_'),
+      name: hasMorning ? `${name} \u00b7 Evening` : name,
+      roundTripId: roundTripId || undefined,
+      tripDirection: hasMorning ? 'evening' : undefined,
+      scheduleMode: 'next_available',
+      departAfter: tripDraft.departAfter || '17:00',
+      arrivalBuffer: buffer,
+      walkMinutes: walk,
+      recurringDays: recurringDays.slice(),
+      legs: tripDraft.eveningLegs.map(l => ({ serviceId: l.serviceId, preferredTime: 'next' }))
+    });
+  }
+
+  // Remove OLD member commutes of this trip that are no longer produced
+  // (e.g. the rider deleted the evening route entirely) -- scoped ONLY to
+  // this trip's own previous members, never any other saved commute.
+  const oldIds = (tripDraft._existingMembers || []).map(m => m.id);
+  const newIds = newMembers.map(m => m.id);
+  commutes = commutes.filter(c => !oldIds.includes(c.id) || newIds.includes(c.id));
+  newMembers.forEach(m => {
+    const idx = commutes.findIndex(x => x.id === m.id);
+    if (idx >= 0) commutes[idx] = m; else commutes.push(m);
+  });
+  saveCommutes();
+
+  if (!activeCommuteId || !commutes.some(c => c.id === activeCommuteId)) {
+    activeCommuteId = newMembers[0] ? newMembers[0].id : suggestCommuteId(new Date());
+    activeLegIndex = 0; legBoarded = [];
+  }
+  closeRoundTripSetup();
+  renderCommutesScreen();
+  renderAll();
+  // First-run completion: once a real commute is saved, move the rider to
+  // Today to see it in action (Phase 4 requirement 7).
+  if (activeTab === 'commutes' && commutes.filter(c => !isDemoCommute(c)).length === newMembers.length) {
+    switchTab('today');
+  }
 }
 
 // Honest data-source badge for a single leg: LIVE / SCHEDULED / DEMO / MOCK.
@@ -1955,7 +2476,7 @@ function renderCountdown() {
     renderAll();
   });
   const ed = document.getElementById('editCommuteBtn');
-  if (ed) ed.addEventListener('click', () => openEditCommute(c));
+  if (ed) ed.addEventListener('click', () => editCommuteViaCommutesScreen(c));
 }
 
 // The 1-second heartbeat. Updates just the timer text + urgency class in place
@@ -2065,11 +2586,17 @@ function switchTab(tab) {
   if (navCommutesBtn) navCommutesBtn.setAttribute('aria-selected', String(tab === 'commutes'));
   if (navAskBtn) navAskBtn.setAttribute('aria-selected', String(tab === 'ask'));
 
-  // Commutes: reuse the EXISTING drawer open/close functions unchanged.
-  const drawerEl = el('drawer');
+  // Commutes (Build 5 Phase 4): render the dedicated Commutes screen. The
+  // old drawer is NOT opened here anymore (one commute-management surface
+  // only); it still exists for "Explore", which is a separate read-only demo
+  // viewer, so we just make sure it's closed when leaving any other tab.
+  const commutesView = el('view-commutes');
+  if (commutesView) commutesView.classList.toggle('active', tab === 'commutes');
   if (tab === 'commutes') {
-    openCommutesDrawer();
-  } else if (drawerEl && drawerEl.classList.contains('open')) {
+    renderCommutesScreen();
+  }
+  const drawerEl = el('drawer');
+  if (tab !== 'commutes' && drawerEl && drawerEl.classList.contains('open')) {
     closeDrawer();
   }
 
