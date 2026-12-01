@@ -1294,22 +1294,12 @@ function renderDashboard() {
     return;
   }
   
-  // Returning user: show dashboard. Phase 3: the "Featured journey · name"
-  // caption is dropped here -- the redesigned Today card below (tc-name)
-  // already shows the commute name prominently, so repeating it above was
-  // redundant clutter the mockup's cleaner layout doesn't have.
-  box.innerHTML = `
-    <div class="top-bar">
-      <button class="pill-btn" id="commutesBtn" aria-haspopup="true">
-        <span class="pill-ic">☰</span><span class="pill-tx">My Commutes</span>
-      </button>
-      <button class="pill-btn ghost" id="exploreBtn">Explore</button>
-    </div>`;
-  // Routed through switchTab() (not openCommutesDrawer() directly) so the
-  // new bottom-nav's "Commutes" tab stays highlighted correctly regardless
-  // of which entry point the rider uses (Build 5 Phase 2).
-  el('commutesBtn').addEventListener('click', () => switchTab('commutes'));
-  el('exploreBtn').addEventListener('click', openExploreDrawer);
+  // Returning user: Phase 3 refinement (Issue 2) removes the duplicate
+  // "My Commutes" / "Explore" pill-button bar entirely -- the bottom nav's
+  // "Commutes" tab already reaches the same drawer, and "Explore" now lives
+  // as a single link inside that drawer (see renderCommutesDrawer()) instead
+  // of repeating navigation at the top of every Today render.
+  box.innerHTML = '';
 }
 
 // ---- My Commutes / Explore drawers -----------------------------------------
@@ -1356,7 +1346,12 @@ function renderCommutesDrawer() {
   }).join('');
   body.innerHTML = `
     ${rows || '<p class="hint">No saved journeys yet.</p>'}
-    <button class="btn" id="drawerAddBtn">+ New commute</button>`;
+    <button class="btn" id="drawerAddBtn">+ New commute</button>
+    <button class="link-btn" id="drawerExploreBtn">Explore live MTA demo</button>`;
+  // Phase 3 refinement (Issue 2): "Explore" moved here (its only entry point
+  // used to be a duplicate pill button on the Today screen).
+  const expBtn = document.getElementById('drawerExploreBtn');
+  if (expBtn) expBtn.addEventListener('click', openExploreDrawer);
 
   body.querySelectorAll('[data-view]').forEach(elm => elm.addEventListener('click', () => activateCommute(elm.getAttribute('data-view'))));
   body.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', (e) => {
@@ -1651,18 +1646,22 @@ function renderCountdown() {
   const plan = sel.plan;
 
   // Arrive-by (or any leg-1 mode) with no feasible journey -> honest explanation,
-  // never an invented or unrelated early-morning recommendation.
+  // never an invented or unrelated early-morning recommendation. Phase 3
+  // refinement (Issue 1): explicitly distinguish "today's deadline already
+  // passed, and no later day in the next week works either" from any other
+  // infeasibility reason, instead of one generic message.
   if (activeLegIndex === 0 && plan && !plan.feasible) {
+    const isArriveBy = plan.mode === 'arrive_by';
     box.innerHTML = `
       <div class="cd-card today-card state-none">
-        <div class="cd-leg">${legHdr}</div>
+        <div class="tc-head"><span class="tc-name">${esc(c.name)}</span><span class="tc-mode">${esc(modeLabel(c))}</span></div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status unavailable">UNAVAILABLE</div>
         <div class="cd-details" style="margin-top:14px">
-          ${c.arrivalGoal && plan.mode === 'arrive_by' ? `<div class="cd-row"><span class="cd-k">Target arrival</span><span class="cd-v">${esc(c.arrivalGoal)}</span></div>` : ''}
+          ${c.arrivalGoal && isArriveBy ? `<div class="cd-row"><span class="cd-k">Target arrival</span><span class="cd-v">${esc(c.arrivalGoal)}</span></div>` : ''}
           <div class="cd-row"><span class="cd-k">Reason</span><span class="cd-v">${esc(plan.reason || 'no feasible journey')}</span></div>
         </div>
-        <p class="cd-note">No recommendation is shown rather than suggesting a train that doesn’t meet your arrival goal.</p>
+        <p class="cd-note">${isArriveBy ? `No connection in the next 8 days reaches your ${esc(c.arrivalGoal || 'target')} deadline with at least ${MIN_TRANSFER_BUFFER_MIN} min transfer buffer. ` : ''}No recommendation is shown rather than suggesting a train that doesn’t meet your arrival goal.</p>
       </div>`;
     return;
   }
@@ -1673,7 +1672,7 @@ function renderCountdown() {
     const soon = transfer.soonest;
     box.innerHTML = `
       <div class="cd-card today-card state-none">
-        <div class="cd-leg">${legHdr}</div>
+        <div class="tc-head"><span class="tc-name">${esc(c.name)}</span><span class="tc-mode">${esc(modeLabel(c))}</span></div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status unavailable">UNAVAILABLE</div>
         <div class="cd-details" style="margin-top:14px">
@@ -1714,11 +1713,6 @@ function renderCountdown() {
   else if (minsAway <= 4) { state = 'soon'; headline = 'Leaving soon'; }
   else { state = 'comfy'; headline = 'Comfortable'; }
 
-  const legPills = c.legs.map((lg, i) => {
-    const li = ScheduleService.describeService(lg.serviceId);
-    return `<span class="leg-pill ${i === activeLegIndex ? 'on' : ''}">${i + 1}. ${li ? esc(li.operatorShort) : '?'}</span>`;
-  }).join('');
-
   // Phase 3 Today-screen redesign: visual hierarchy is A) commute name +
   // honest source badge, B) next scheduled departure (large), C) final
   // arrival/buffer (station-vs-destination labeled), D/E) full ordered
@@ -1727,7 +1721,6 @@ function renderCountdown() {
   // already used elsewhere (no second, independent timetable lookup, no
   // hardcoded mockup values).
   const destLabel = c.destinationLabel || (ScheduleService.describeService(c.legs[c.legs.length - 1].serviceId) || {}).destinationName || 'destination';
-  const mapHtml = c.legs.length >= 2 ? journeyMapSvg(c, activeLegIndex, legBoarded) : '';
   const metrics = activeLegIndex === 0 ? calculateJourneyMetrics(c, 0, now) : null;
 
   const route = commuteRouteLabel(c);
@@ -1736,6 +1729,17 @@ function renderCountdown() {
   const opRow = metrics
     ? '' // the operator/line for leg 1 is already shown in the timeline below -- avoid duplication
     : `<div class="cd-op" style="--op:${info.operatorColor}"><span class="cd-op-dot"></span>${esc(info.operatorName)}${info.line ? ' · ' + esc(info.line) : ''}</div>`;
+
+  // Phase 3 refinement (Issue 1 root cause fix): make the commute's ACTUAL
+  // scheduling mode always visible, and -- for arrive_by -- explicitly call
+  // out when today's own deadline has already passed and a later day's plan
+  // is shown instead. This was the missing transparency that let a next-
+  // available/fixed journey's station-only arrival look, at a glance,
+  // indistinguishable from an arrive_by journey's deadline-gated arrival.
+  const modeChip = `<span class="tc-mode">${esc(modeLabel(c))}</span>`;
+  const deadlinePassedNote = (activeLegIndex === 0 && plan && plan.mode === 'arrive_by' && plan.feasible && plan.isToday === false)
+    ? `<p class="tc-deadline-note">Today’s ${esc(c.arrivalGoal || 'target')} deadline has already passed — showing the next available day instead (${esc(dayLabel)}).</p>`
+    : '';
 
   // Single source badge + concise footnote (shown once; no repeated SCHEDULED chips) --
   // ONE helper (sourceBadge()) also drives the Ride-home section's badge below.
@@ -1751,31 +1755,47 @@ function renderCountdown() {
   const arrivalHtml = metrics ? arrivalSummaryHtml(metrics) : '';
   const timelineHtml = metrics ? buildTimelineHtml(c, metrics, destLabel) : '';
   const rideHome = activeLegIndex === 0 ? rideHomeHtml(c, now) : '';
+  // Phase 3 refinement (Issue 2): the schematic map is already superseded by
+  // the always-visible timeline above for a full journey; keep it available
+  // but demoted into the collapsible details rather than dominating Today.
+  const mapHtml = c.legs.length >= 2 ? journeyMapSvg(c, activeLegIndex, legBoarded) : '';
 
-  // Current leg's departure + (scheduled) arrival, and collapsible detail rows.
-  // Only shown inline in the small countdown line when the arrival summary
-  // above doesn't already cover it (leg 1, or no metrics available), so
-  // arrival time is never stated twice.
+  // Current leg's departure + (scheduled) arrival. Only shown inline in the
+  // small countdown line when the arrival summary above doesn't already
+  // cover it (leg 2+, or no metrics available), so arrival time is never
+  // stated twice.
   const curArr = (!arrivalHtml && primary.arr) ? ` · arrives ${fmtClock(primary.arr)}` : '';
   const tight = transfer && transfer.windowMin != null && transfer.windowMin < RECOMMENDED_COMFORT_MIN;
-  const transferRow = transfer
+  // Phase 3 refinement (Issue 2): "Board at"/"Toward" and the transfer/next-
+  // departure rows duplicated the always-visible timeline above whenever a
+  // full timeline was rendered; now only shown here when the timeline is
+  // NOT present (leg 2+ boarding, or partial/no metrics) so nothing is lost.
+  const transferRow = (transfer && !timelineHtml)
     ? `<div class="cd-row cd-row-transfer"><span class="cd-k">Transfer · ${info ? esc(info.originName) : ''}</span><span class="cd-v">arrive ${fmtClock(transfer.prevArr)} · ${transfer.windowMin} min to board <span class="cd-buf">(min ${transfer.buffer})</span>${tight ? ' <span class="tight">Tight</span>' : ''}</span></div>`
     : '';
-  const nextDepRow = following ? `<div class="cd-row"><span class="cd-k">Next departure on this line</span><span class="cd-v">${fmtClock(following.when)}</span></div>` : '';
+  const nextDepRow = (following && !timelineHtml) ? `<div class="cd-row"><span class="cd-k">Next departure on this line</span><span class="cd-v">${fmtClock(following.when)}</span></div>` : '';
+  const boardTowardRows = !timelineHtml
+    ? `<div class="cd-row"><span class="cd-k">Board at</span><span class="cd-v">${esc(info.originName)}</span></div>
+       <div class="cd-row"><span class="cd-k">Toward</span><span class="cd-v">${esc(info.destinationName)}</span></div>`
+    : '';
 
-  // Phase 3: redesigned Today card. Countdown kept (per requirement), but
-  // demoted to a small secondary line under the prominent next-departure time
-  // -- never a dominant seconds-based timer.
+  // Phase 3: redesigned, simplified Today card (Issues 2 & 3). Countdown kept
+  // (per requirement), but demoted to a small secondary line under the
+  // prominent next-departure time -- never a dominant seconds-based timer.
+  // Manual leg advancement (Issue 4) is phrased and styled as a deliberate
+  // confirmation the rider takes, not a default/assumed state.
   box.innerHTML = `
     <div class="cd-card today-card state-${state}">
       <div class="tc-head">
         <span class="tc-name">${esc(c.name)}</span>
         ${statusPill}
       </div>
-      ${routeLine}
       <div class="cd-meta">
+        ${modeChip}
         <span class="cd-meta-item">Leg ${activeLegIndex + 1} of ${c.legs.length}</span>
       </div>
+      ${routeLine}
+      ${deadlinePassedNote}
       ${opRow}
       <div class="tc-next">
         <div class="tc-next-time">${fmtClock(primary.when)}</div>
@@ -1783,22 +1803,19 @@ function renderCountdown() {
       </div>
       ${arrivalHtml}
       ${timelineHtml}
-      ${mapHtml}
       ${rideHome}
       ${freshness ? `<div class="cd-freshness">${freshness}</div>` : ''}
 
-      <div class="cd-legs">${legPills}</div>
-
       <div class="cd-actions">
-        <button class="btn" id="onTrainBtn">${activeLegIndex < c.legs.length - 1 ? "I'm on this train \u2192 Next leg" : "I'm on this train \u2713"}</button>
+        <button class="btn btn-ghost" id="onTrainBtn">${activeLegIndex < c.legs.length - 1 ? "Confirm boarding \u2192 next leg" : "Confirm boarding \u2713"}</button>
         ${activeLegIndex > 0 ? '<button class="btn btn-ghost" id="prevLegBtn">\u2190 Previous leg</button>' : ''}
       </div>
 
       <details class="cd-more">
-        <summary>Operator &amp; transfer details</summary>
+        <summary>More details</summary>
+        ${mapHtml}
         <div class="cd-details">
-          <div class="cd-row"><span class="cd-k">Board at</span><span class="cd-v">${esc(info.originName)}</span></div>
-          <div class="cd-row"><span class="cd-k">Toward</span><span class="cd-v">${esc(info.destinationName)}</span></div>
+          ${boardTowardRows}
           <div class="cd-row"><span class="cd-k">Direction</span><span class="cd-v">${esc(info.direction)}</span></div>
           ${transferRow}
           ${nextDepRow}
