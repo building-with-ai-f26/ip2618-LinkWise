@@ -27,7 +27,10 @@
         // journey details. maskAllInputs also masks form fields while typing.
         session_recording: {
           maskAllInputs: true,
-          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .featured-label strong, .cd-leg, .jsum-k, .jp-leg, .cd-map'
+          // Phase 3: .tc-name replaces the old .featured-label caption as the
+          // place the commute name is rendered on the Today card; .tc-ridehome-label
+          // carries a second saved commute's name (the return journey).
+          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .featured-label strong, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label'
         }
       });
       // Tester privacy notice + “Decline recording” control.
@@ -293,6 +296,36 @@
     .cd-meta { font-size: 12px; color: var(--muted); margin: 0 0 10px; display: flex; align-items: center; gap: 6px; justify-content: center; flex-wrap: wrap; }
     .cd-meta-item { display: inline; }
     .cd-meta-sep { opacity: 0.5; }
+
+    /* ===== Phase 3: Today card redesign (TODAY.png layout; NYU-purple system) ===== */
+    .today-card { text-align: left; }
+    .tc-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .tc-name { font-size: 14px; font-weight: 700; color: var(--muted); }
+    .tc-route-line { text-align: left; }
+    .today-card .cd-meta { justify-content: flex-start; }
+    .today-card .cd-op { justify-content: flex-start; }
+    /* B) Next scheduled departure -- large and prominent, the mockup's "8:20" */
+    .tc-next { margin: 10px 0 4px; }
+    .tc-next-time { font-size: 44px; line-height: 1.05; font-weight: 900; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; }
+    @media (min-width: 420px) { .tc-next-time { font-size: 52px; } }
+    /* G) Countdown: preserved but deliberately SMALL and secondary -- never a
+       dominant seconds-based timer (Phase 3 confirmed decision #7). */
+    .tc-next-sub { font-size: 13.5px; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    /* C) Final arrival + buffer, honestly labeled station-only vs destination */
+    .tc-arrival { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 2px; }
+    .tc-arrival-time { font-size: 17px; font-weight: 800; color: var(--brand); }
+    .tc-arrival-label { font-size: 13px; color: var(--muted); font-weight: 600; }
+    /* D/E) Full ordered timeline (reuses .journey-panel/.jp-row, now always
+       visible rather than hidden inside a <details>) */
+    .tc-timeline { margin: 14px 0; max-width: none; }
+    /* "Ride home" -- only rendered when a real, structurally-reverse saved
+       commute exists (Phase 3 confirmed decision #2); never a placeholder. */
+    .tc-ridehome { background: var(--card-2); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; margin: 10px 0; }
+    .tc-ridehome-label { font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; margin-bottom: 6px; }
+    .tc-ridehome-row { display: flex; align-items: center; gap: 10px; }
+    .tc-ridehome-time { font-size: 20px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+    .tc-ridehome-op { font-size: 13px; color: var(--muted); font-weight: 600; flex: 1 1 auto; }
+    .tc-ridehome-status { margin: 2px 0 4px; }
     
     /* Journey summary section */
     .journey-summary { background: var(--card-2); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin: 14px 0; }

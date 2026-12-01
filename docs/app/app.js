@@ -1294,17 +1294,17 @@ function renderDashboard() {
     return;
   }
   
-  // Returning user: show dashboard
-  const c = activeCommute();
-  const featuredName = c ? esc(c.name) : 'No journey selected';
+  // Returning user: show dashboard. Phase 3: the "Featured journey · name"
+  // caption is dropped here -- the redesigned Today card below (tc-name)
+  // already shows the commute name prominently, so repeating it above was
+  // redundant clutter the mockup's cleaner layout doesn't have.
   box.innerHTML = `
     <div class="top-bar">
       <button class="pill-btn" id="commutesBtn" aria-haspopup="true">
         <span class="pill-ic">☰</span><span class="pill-tx">My Commutes</span>
       </button>
       <button class="pill-btn ghost" id="exploreBtn">Explore</button>
-    </div>
-    <div class="featured-label">Featured journey · <strong>${featuredName}</strong></div>`;
+    </div>`;
   // Routed through switchTab() (not openCommutesDrawer() directly) so the
   // new bottom-nav's "Commutes" tab stays highlighted correctly regardless
   // of which entry point the rider uses (Build 5 Phase 2).
@@ -1409,6 +1409,170 @@ function openExploreDrawer() {
   openDrawer();
 }
 
+// Honest data-source badge for a single leg: LIVE / SCHEDULED / DEMO / MOCK.
+// Extracted so the SAME logic drives the main leg's badge and the "Ride home"
+// section's badge -- one source of truth for what counts as verified data
+// (Phase 3 Today-screen redesign; no change to the underlying classification).
+function sourceBadge(leg) {
+  if (!leg) return { key: 'mock', pill: '<span class="cd-status mock">MOCK</span>', note: 'Illustrative MOCK departure data — not live or verified schedule information.' };
+  const isLive = ScheduleService.isLive(leg.serviceId);
+  const isScheduled = ScheduleService.isScheduled(leg.serviceId);
+  const isDemo = ScheduleService.isDemo(leg.serviceId);
+  if (isLive) {
+    return {
+      key: 'live',
+      pill: '<span class="cd-status live">\u25cf LIVE</span>',
+      note: 'LIVE data from the official MTA GTFS-Realtime feed (public, no API key). Not affiliated with the MTA.'
+    };
+  }
+  if (isScheduled) {
+    const meta = ScheduleService.scheduledMeta(leg.serviceId) || {};
+    return {
+      key: 'scheduled',
+      pill: '<span class="cd-status scheduled">SCHEDULED</span>',
+      note: 'SCHEDULED published timetable' + (meta.source ? ' (' + esc(meta.source) + ')' : '') +
+        ' — a scheduled departure time, not live vehicle tracking.'
+    };
+  }
+  if (isDemo) {
+    return {
+      key: 'demo',
+      pill: '<span class="cd-status demo">DEMO</span>',
+      note: 'Simulated data for demonstration — not real PATH / NJ TRANSIT schedules or live data.'
+    };
+  }
+  return {
+    key: 'mock',
+    pill: '<span class="cd-status mock">MOCK</span>',
+    note: 'Illustrative MOCK departure data — not live or verified schedule information.'
+  };
+}
+
+// Find a saved, non-demo commute that is the structural REVERSE of `c` -- i.e.
+// its first leg originates where `c` ends, and it ends where `c` began. This
+// is how "Ride home" is discovered: never by name/keyword guessing (which
+// could be wrong or encode personal assumptions), only by matching real
+// station data already in ScheduleService. Returns null (section omitted,
+// no placeholder) when no such commute is saved.
+function findReturnCommute(c) {
+  if (!c || !c.legs || !c.legs.length) return null;
+  const firstActive = ScheduleService.describeService(c.legs[0].serviceId);
+  const lastActive = ScheduleService.describeService(c.legs[c.legs.length - 1].serviceId);
+  if (!firstActive || !lastActive) return null;
+  const candidates = commutes.filter(x => !isDemoCommute(x) && x.id !== c.id && x.legs && x.legs.length);
+  for (const cand of candidates) {
+    const firstCand = ScheduleService.describeService(cand.legs[0].serviceId);
+    const lastCand = ScheduleService.describeService(cand.legs[cand.legs.length - 1].serviceId);
+    if (!firstCand || !lastCand) continue;
+    if (firstCand.originName === lastActive.destinationName && lastCand.destinationName === firstActive.originName) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+// "Ride home" card section -- ONLY rendered when a real, structurally-reverse
+// saved commute exists (Phase 3 confirmed decision #2). Uses the same
+// selectLegDepartures() seam as the main countdown; never invents a return
+// journey. If the return commute exists but has no feasible departure right
+// now, shows an honest UNAVAILABLE line instead of omitting silently, so the
+// rider knows a return commute IS saved but isn't computable at this moment.
+function rideHomeHtml(c, now) {
+  const ret = findReturnCommute(c);
+  if (!ret) return ''; // no appropriate saved return commute -- omit entirely, no placeholder
+  const sel = selectLegDepartures(ret, 0, now);
+  const dep = sel.deps && sel.deps[0];
+  const info = ScheduleService.describeService(ret.legs[0].serviceId);
+  if (!dep) {
+    const reason = (sel.plan && sel.plan.reason) || 'no feasible departure found';
+    return `
+      <div class="tc-ridehome">
+        <div class="tc-ridehome-label">Ride home · ${esc(ret.name)}</div>
+        <div class="tc-ridehome-status"><span class="cd-status unavailable">UNAVAILABLE</span></div>
+        <p class="cd-note">${esc(reason)}. No return time is shown rather than guessing.</p>
+      </div>`;
+  }
+  const badge = sourceBadge(ret.legs[0]);
+  return `
+    <div class="tc-ridehome">
+      <div class="tc-ridehome-label">Ride home · ${esc(ret.name)}</div>
+      <div class="tc-ridehome-row">
+        <span class="tc-ridehome-time">${fmtClock(dep.when)}</span>
+        <span class="tc-ridehome-op">${info ? esc(info.operatorShort) : ''}</span>
+        ${badge.pill}
+      </div>
+    </div>`;
+}
+
+// One row of the always-visible journey timeline (a single transit leg).
+function timelineLegRow(lg) {
+  const timeHtml = lg.dep
+    ? `${fmtClock(lg.dep)}${lg.arr ? ' <span class="jp-arrow">\u2192</span> ' + fmtClock(lg.arr) : ''}`
+    : '—';
+  return `<div class="jp-row"><span class="jp-dot" style="--op:${lg.color}"></span><span class="jp-leg">${esc(lg.short)} · ${esc(lg.origin)} \u2192 ${esc(lg.dest)}</span><span class="jp-time">${timeHtml}</span></div>`;
+}
+// One row for a transfer between two legs, with its validated buffer.
+function timelineTransferRow(tr) {
+  if (!tr || tr.waitMin == null || !Number.isFinite(tr.waitMin)) {
+    return `<div class="jp-row jp-xfer"><span class="jp-dot xfer"></span><span class="jp-leg">Transfer${tr && tr.station ? ' · ' + esc(tr.station) : ''}</span><span class="jp-time">timing not available</span></div>`;
+  }
+  const tight = tr.waitMin < RECOMMENDED_COMFORT_MIN;
+  return `<div class="jp-row jp-xfer"><span class="jp-dot xfer"></span><span class="jp-leg">Transfer · ${esc(tr.station || 'transfer point')}${tight ? ' <span class="tight">tight</span>' : ''}</span><span class="jp-time">${tr.waitMin} min</span><span class="jp-ride">min ${tr.bufferMin}</span></div>`;
+}
+// Final walking leg -- ONLY meaningful in arrive_by mode, and only ever shows
+// the rider's OWN saved estimate (never an invented duration; 0/none entered
+// is shown honestly, per Part 1 Validation 2).
+function timelineWalkRow(walk, destLabel) {
+  return `<div class="jp-row jp-walk"><span class="jp-dot walk"></span><span class="jp-leg">Walk to ${esc(destLabel || 'destination')}</span><span class="jp-time">${walk > 0 ? walk + ' min' : 'none entered'}</span></div>`;
+}
+
+// Build the always-visible, full ordered journey timeline (Phase 3 item D/E)
+// strictly from data calculateJourneyMetrics() already computed -- never a
+// second, independent timetable lookup, so the timeline can never disagree
+// with the summary numbers shown above it.
+function buildTimelineHtml(c, metrics, destLabel) {
+  if (!metrics) return '';
+  const rows = [];
+  if (metrics.breakdown) {
+    // arrive_by, full feasible plan -- reuse the already-computed breakdown.
+    const bd = metrics.breakdown;
+    bd.legs.forEach((lg, i) => {
+      rows.push(timelineLegRow(lg));
+      if (bd.transfers[i]) rows.push(timelineTransferRow(bd.transfers[i]));
+    });
+    rows.push(timelineWalkRow(bd.walk, destLabel));
+  } else if (metrics.hasFullData && metrics.leg0Info && metrics.leg1Info) {
+    // fixed / next_available, two legs, full chronologically-valid chain.
+    rows.push(timelineLegRow({ short: metrics.leg0Info.operatorShort, color: metrics.leg0Info.operatorColor, origin: metrics.leg0Info.originName, dest: metrics.leg0Info.destinationName, dep: metrics.firstDep, arr: metrics.firstArr }));
+    rows.push(timelineTransferRow({ station: metrics.transferStation, waitMin: metrics.transferMin, bufferMin: MIN_TRANSFER_BUFFER_MIN }));
+    rows.push(timelineLegRow({ short: metrics.leg1Info.operatorShort, color: metrics.leg1Info.operatorColor, origin: metrics.leg1Info.originName, dest: metrics.leg1Info.destinationName, dep: metrics.secondDep, arr: metrics.secondArr }));
+  } else if (metrics.leg0Info) {
+    // Partial data: only the first leg's timing is known.
+    rows.push(timelineLegRow({ short: metrics.leg0Info.operatorShort, color: metrics.leg0Info.operatorColor, origin: metrics.leg0Info.originName, dest: metrics.leg0Info.destinationName, dep: metrics.firstDep, arr: metrics.firstArr }));
+    rows.push(`<div class="jp-row jp-xfer"><span class="jp-dot xfer"></span><span class="jp-leg">Onward connection timing not available</span></div>`);
+  } else if (metrics.singleLeg && c.legs[0]) {
+    const info = ScheduleService.describeService(c.legs[0].serviceId);
+    if (info) rows.push(timelineLegRow({ short: info.operatorShort, color: info.operatorColor, origin: info.originName, dest: info.destinationName, dep: metrics.firstDep, arr: metrics.firstArr }));
+  }
+  if (!rows.length) return '';
+  return `<div class="journey-panel tc-timeline"><div class="jp-head">Journey timeline</div>${rows.join('')}</div>`;
+}
+
+// The prominent (but not dominant-countdown) "when do I arrive" line. Clearly
+// distinguishes a verified final-destination arrival (walk time included, so
+// "N min to spare" is honest against the rider's own arrival goal) from a
+// station-only arrival (no walking estimate / no arrival-goal concept in this
+// mode) -- Phase 3 confirmed decision #6. Never fabricates a deadline.
+function arrivalSummaryHtml(metrics) {
+  if (!metrics || !metrics.finalArr) return '';
+  if (!metrics.arrivalIsStationOnly && metrics.breakdown && Number.isFinite(metrics.breakdown.arriveEarlyMin)) {
+    const early = metrics.breakdown.arriveEarlyMin;
+    const spare = early >= 0 ? `${early} min to spare` : `<span class="tight">${Math.abs(early)} min LATE</span> for your target`;
+    return `<div class="tc-arrival"><span class="tc-arrival-time">${fmtClock(metrics.finalArr)}</span><span class="tc-arrival-label">Arrive destination · ${spare}</span></div>`;
+  }
+  return `<div class="tc-arrival"><span class="tc-arrival-time">${fmtClock(metrics.finalArr)}</span><span class="tc-arrival-label">Station arrival${metrics.mode === 'arrive_by' ? ' — no walking estimate saved' : ''}</span></div>`;
+}
+
 function renderCountdown() {
   const box = el('countdown');
   const c = activeCommute();
@@ -1445,7 +1609,7 @@ function renderCountdown() {
   // LIVE leg still loading its first response.
   if (status === 'LOADING') {
     box.innerHTML = `
-      <div class="cd-card state-none">
+      <div class="cd-card today-card state-none">
         <div class="cd-leg">${legHdr}</div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status loading">FETCHING LIVE DATA…</div>
@@ -1464,7 +1628,7 @@ function renderCountdown() {
       ? 'The live MTA feed couldn’t be used right now. No departure is shown rather than guessing.'
       : 'The published timetable couldn’t be used (e.g. expired or not loaded). No departure is shown rather than guessing.';
     box.innerHTML = `
-      <div class="cd-card state-none">
+      <div class="cd-card today-card state-none">
         <div class="cd-leg">${legHdr}</div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status unavailable">UNAVAILABLE</div>
@@ -1490,7 +1654,7 @@ function renderCountdown() {
   // never an invented or unrelated early-morning recommendation.
   if (activeLegIndex === 0 && plan && !plan.feasible) {
     box.innerHTML = `
-      <div class="cd-card state-none">
+      <div class="cd-card today-card state-none">
         <div class="cd-leg">${legHdr}</div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status unavailable">UNAVAILABLE</div>
@@ -1508,7 +1672,7 @@ function renderCountdown() {
   if (transfer && !deps.length) {
     const soon = transfer.soonest;
     box.innerHTML = `
-      <div class="cd-card state-none">
+      <div class="cd-card today-card state-none">
         <div class="cd-leg">${legHdr}</div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status unavailable">UNAVAILABLE</div>
@@ -1528,7 +1692,7 @@ function renderCountdown() {
 
   if (!info || !deps.length) {
     box.innerHTML = `
-      <div class="cd-card state-none">
+      <div class="cd-card today-card state-none">
         <div class="cd-leg">Leg ${activeLegIndex + 1} of ${c.legs.length}</div>
         <div class="cd-route">${info ? esc(info.originName) : 'Unknown service'}</div>
         <p class="hint">No upcoming departures found for this leg in the next few days.</p>
@@ -1555,149 +1719,83 @@ function renderCountdown() {
     return `<span class="leg-pill ${i === activeLegIndex ? 'on' : ''}">${i + 1}. ${li ? esc(li.operatorShort) : '?'}</span>`;
   }).join('');
 
-  // Build 4 redesign: Journey summary for all modes using calculateJourneyMetrics
+  // Phase 3 Today-screen redesign: visual hierarchy is A) commute name +
+  // honest source badge, B) next scheduled departure (large), C) final
+  // arrival/buffer (station-vs-destination labeled), D/E) full ordered
+  // timeline with transfers, small/secondary countdown, F) secondary actions.
+  // All numbers below come from the SAME calculateJourneyMetrics()/journeyBreakdown()
+  // already used elsewhere (no second, independent timetable lookup, no
+  // hardcoded mockup values).
   const destLabel = c.destinationLabel || (ScheduleService.describeService(c.legs[c.legs.length - 1].serviceId) || {}).destinationName || 'destination';
   const mapHtml = c.legs.length >= 2 ? journeyMapSvg(c, activeLegIndex, legBoarded) : '';
-  let routeLine = '', summaryHtml = '', connectionHtml = '', journeyPanel = '';
-  
-  if (activeLegIndex === 0) {
-    // Calculate comprehensive journey metrics
-    const metrics = calculateJourneyMetrics(c, 0, now);
-    
-    // Route and date header
-    const route = commuteRouteLabel(c);
-    const dayLabel = plan && !plan.isToday ? ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][plan.date.getDay()] : 'Today';
-    routeLine = `<div class="cd-route-line">${dayLabel} · ${route}</div>`;
-    
-    // Journey summary section
-    if (metrics && metrics.hasFullData) {
-      // Complete journey data available
-      const transferCount = c.legs.length - 1;
-      const transferText = transferCount === 1 ? '1 transfer' : `${transferCount} transfers`;
-      
-      summaryHtml = `
-        <div class="journey-summary">
-          <div class="js-row">
-            <span class="js-label">Next departure</span>
-            <span class="js-value">${dayLabel !== 'Today' ? dayLabel + ', ' : ''}${fmtClock(metrics.firstDep)}</span>
-          </div>
-          ${metrics.finalArr ? `<div class="js-row">
-            <span class="js-label">${metrics.arrivalIsStationOnly ? 'Station arrival' : 'Final arrival'}</span>
-            <span class="js-value">${fmtClock(metrics.finalArr)}</span>
-          </div>` : ''}
-          ${metrics.totalMin ? `<div class="js-row">
-            <span class="js-label">Total duration</span>
-            <span class="js-value">${metrics.totalMin} min</span>
-          </div>` : ''}
-          <div class="js-row">
-            <span class="js-label">Connections</span>
-            <span class="js-value">${transferText}${metrics.transferStation ? ' at ' + esc(metrics.transferStation) : ''}</span>
-          </div>
-        </div>`;
-      
-      // Connection details (make transfers the centerpiece)
-      if (c.legs.length >= 2 && metrics.transferStation && metrics.secondDep) {
-        const statusClass = metrics.comfortable ? 'comfortable' : (metrics.tight ? 'tight' : 'unknown');
-        const statusText = metrics.comfortable ? 'Comfortable connection' : (metrics.tight ? 'Tight connection' : 'Connection');
-        
-        connectionHtml = `
-          <div class="connection-detail ${statusClass}">
-            <div class="conn-header">Your connection</div>
-            <div class="conn-row">
-              <span class="conn-label">Arrive at ${esc(metrics.transferStation)}</span>
-              <span class="conn-value">${fmtClock(metrics.firstArr)}</span>
-            </div>
-            <div class="conn-row">
-              <span class="conn-label">Connecting ${metrics.leg1Info ? esc(metrics.leg1Info.operatorShort) : 'train'} departs</span>
-              <span class="conn-value">${fmtClock(metrics.secondDep)}</span>
-            </div>
-            <div class="conn-row">
-              <span class="conn-label">Time to transfer</span>
-              <span class="conn-value">${metrics.transferMin} minutes</span>
-            </div>
-            <div class="conn-status">${statusText} (minimum ${MIN_TRANSFER_BUFFER_MIN} min required)</div>
-          </div>`;
-      }
-      
-      // Journey panel for arrive_by mode
-      if (metrics.mode === 'arrive_by' && metrics.breakdown) {
-        journeyPanel = journeyPanelHtml(metrics.breakdown, destLabel, isDemo ? 'demo' : 'scheduled');
-      }
-    } else if (metrics && metrics.firstDep) {
-      // Partial data - show what we have
-      summaryHtml = `
-        <div class="journey-summary">
-          <div class="js-row">
-            <span class="js-label">Next departure</span>
-            <span class="js-value">${dayLabel !== 'Today' ? dayLabel + ', ' : ''}${fmtClock(metrics.firstDep)}</span>
-          </div>
-          ${metrics.firstArr ? `<div class="js-row">
-            <span class="js-label">Arrives at ${metrics.transferStation || 'transfer'}</span>
-            <span class="js-value">${fmtClock(metrics.firstArr)}</span>
-          </div>` : ''}
-          <div class="js-row">
-            <span class="js-label">Full journey timing</span>
-            <span class="js-value unavail">Not available</span>
-          </div>
-        </div>`;
-    }
-  }
+  const metrics = activeLegIndex === 0 ? calculateJourneyMetrics(c, 0, now) : null;
 
-  // Single source badge + concise footnote (shown once; no repeated SCHEDULED chips).
-  let statusPill, note, freshness = '';
+  const route = commuteRouteLabel(c);
+  const dayLabel = plan && !plan.isToday ? ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][plan.date.getDay()] : 'Today';
+  const routeLine = activeLegIndex === 0 ? `<div class="tc-route-line">${dayLabel} · ${route}</div>` : '';
+  const opRow = metrics
+    ? '' // the operator/line for leg 1 is already shown in the timeline below -- avoid duplication
+    : `<div class="cd-op" style="--op:${info.operatorColor}"><span class="cd-op-dot"></span>${esc(info.operatorName)}${info.line ? ' · ' + esc(info.line) : ''}</div>`;
+
+  // Single source badge + concise footnote (shown once; no repeated SCHEDULED chips) --
+  // ONE helper (sourceBadge()) also drives the Ride-home section's badge below.
+  const badge = sourceBadge(leg);
+  const statusPill = badge.pill;
+  const note = badge.note;
+  let freshness = '';
   if (isLive) {
-    statusPill = '<span class="cd-status live">\u25cf LIVE</span>';
     const ts = ScheduleService.liveState(leg.serviceId).feedTs;
     if (ts) freshness = `<div class="cd-fresh">MTA feed updated ${Math.max(0, Math.round(Date.now() / 1000 - ts))}s ago</div>`;
-    note = 'LIVE data from the official MTA GTFS-Realtime feed (public, no API key). Not affiliated with the MTA.';
-  } else if (isScheduled) {
-    const meta = ScheduleService.scheduledMeta(leg.serviceId) || {};
-    statusPill = '<span class="cd-status scheduled">SCHEDULED</span>';
-    note = 'SCHEDULED published timetable' + (meta.source ? ' (' + esc(meta.source) + ')' : '') +
-      ' — a scheduled departure time, not live vehicle tracking.';
-  } else if (isDemo) {
-    statusPill = '<span class="cd-status demo">DEMO</span>';
-    note = 'Simulated data for demonstration — not real PATH / NJ TRANSIT schedules or live data.';
-  } else {
-    statusPill = '<span class="cd-status mock">MOCK</span>';
-    note = 'Illustrative MOCK departure data — not live or verified schedule information.';
   }
 
+  const arrivalHtml = metrics ? arrivalSummaryHtml(metrics) : '';
+  const timelineHtml = metrics ? buildTimelineHtml(c, metrics, destLabel) : '';
+  const rideHome = activeLegIndex === 0 ? rideHomeHtml(c, now) : '';
+
   // Current leg's departure + (scheduled) arrival, and collapsible detail rows.
-  const curArr = primary.arr ? ` <span class="cd-arr">\u2192 arrives ${fmtClock(primary.arr)}</span>` : '';
+  // Only shown inline in the small countdown line when the arrival summary
+  // above doesn't already cover it (leg 1, or no metrics available), so
+  // arrival time is never stated twice.
+  const curArr = (!arrivalHtml && primary.arr) ? ` · arrives ${fmtClock(primary.arr)}` : '';
   const tight = transfer && transfer.windowMin != null && transfer.windowMin < RECOMMENDED_COMFORT_MIN;
   const transferRow = transfer
     ? `<div class="cd-row cd-row-transfer"><span class="cd-k">Transfer · ${info ? esc(info.originName) : ''}</span><span class="cd-v">arrive ${fmtClock(transfer.prevArr)} · ${transfer.windowMin} min to board <span class="cd-buf">(min ${transfer.buffer})</span>${tight ? ' <span class="tight">Tight</span>' : ''}</span></div>`
     : '';
   const nextDepRow = following ? `<div class="cd-row"><span class="cd-k">Next departure on this line</span><span class="cd-v">${fmtClock(following.when)}</span></div>` : '';
 
-  // Build 4 redesign: New card structure prioritizing journey context
+  // Phase 3: redesigned Today card. Countdown kept (per requirement), but
+  // demoted to a small secondary line under the prominent next-departure time
+  // -- never a dominant seconds-based timer.
   box.innerHTML = `
-    <div class="cd-card state-${state}">
-      ${routeLine}
-      <div class="cd-meta">
-        <span class="cd-meta-item">${esc(c.name)}</span>
-        <span class="cd-meta-sep">·</span>
-        <span class="cd-meta-item">Leg ${activeLegIndex + 1} of ${c.legs.length}</span>
-        <span class="cd-meta-sep">·</span>
+    <div class="cd-card today-card state-${state}">
+      <div class="tc-head">
+        <span class="tc-name">${esc(c.name)}</span>
         ${statusPill}
       </div>
-      <div class="cd-op" style="--op:${info.operatorColor}">
-        <span class="cd-op-dot"></span>${esc(info.operatorName)}${info.line ? ' · ' + esc(info.line) : ''}
+      ${routeLine}
+      <div class="cd-meta">
+        <span class="cd-meta-item">Leg ${activeLegIndex + 1} of ${c.legs.length}</span>
       </div>
-      ${summaryHtml}
-      ${connectionHtml}
+      ${opRow}
+      <div class="tc-next">
+        <div class="tc-next-time">${fmtClock(primary.when)}</div>
+        <div class="tc-next-sub" id="cdTimer" aria-live="polite">Leaves in ${fmtCountdown(msAway)}${curArr}</div>
+      </div>
+      ${arrivalHtml}
+      ${timelineHtml}
       ${mapHtml}
-      <div class="cd-secondary-timing">
-        <div class="cd-headline" style="display:none;">${headline}</div>
-        <div class="cd-timer-small" id="cdTimer" aria-live="polite">${fmtCountdown(msAway)}</div>
-        ${curArr ? `<div class="cd-arr-info">Arrives ${fmtClock(primary.arr)}</div>` : ''}
-      </div>
+      ${rideHome}
       ${freshness ? `<div class="cd-freshness">${freshness}</div>` : ''}
 
+      <div class="cd-legs">${legPills}</div>
+
+      <div class="cd-actions">
+        <button class="btn" id="onTrainBtn">${activeLegIndex < c.legs.length - 1 ? "I'm on this train \u2192 Next leg" : "I'm on this train \u2713"}</button>
+        ${activeLegIndex > 0 ? '<button class="btn btn-ghost" id="prevLegBtn">\u2190 Previous leg</button>' : ''}
+      </div>
+
       <details class="cd-more">
-        <summary>Trip timeline &amp; details</summary>
-        ${journeyPanel}
+        <summary>Operator &amp; transfer details</summary>
         <div class="cd-details">
           <div class="cd-row"><span class="cd-k">Board at</span><span class="cd-v">${esc(info.originName)}</span></div>
           <div class="cd-row"><span class="cd-k">Toward</span><span class="cd-v">${esc(info.destinationName)}</span></div>
@@ -1708,12 +1806,6 @@ function renderCountdown() {
         <p class="cd-note">${note}</p>
       </details>
 
-      <div class="cd-legs">${legPills}</div>
-
-      <div class="cd-actions">
-        <button class="btn" id="onTrainBtn">${activeLegIndex < c.legs.length - 1 ? "I'm on this train \u2192 Next leg" : "I'm on this train \u2713"}</button>
-        ${activeLegIndex > 0 ? '<button class="btn btn-ghost" id="prevLegBtn">\u2190 Previous leg</button>' : ''}
-      </div>
       <div class="cd-foot">
         ${migratable ? '<button class="link-btn" id="migrateBtn">Use real schedule</button>' : ''}
         <button class="link-btn" id="editCommuteBtn">Edit journey</button>
@@ -1779,9 +1871,9 @@ function startTicking() {
     if (minsAway <= 1) { state = 'go'; headline = 'Go now'; }
     else if (minsAway <= 4) { state = 'soon'; headline = 'Leaving soon'; }
     if (card && !card.classList.contains('state-' + state)) {
-      card.className = 'cd-card state-' + state;
+      card.className = 'cd-card today-card state-' + state;
       const h = card.querySelector('.cd-headline');
-      if (h) h.textContent = headline;
+      if (h) h.textContent = headline; // no-op if the Phase 3 card has no .cd-headline element
     }
   }, 1000);
 }
