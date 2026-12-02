@@ -112,6 +112,8 @@ function makeSandbox(localStorageInstance) {
     this.__calcMetrics = function(c, i, now) { return calculateJourneyMetrics(c, i, now); };
     this.__activeCommute = function() { return activeCommute(); };
     this.__getActiveCommuteId = function() { return activeCommuteId; };
+    this.__suggestCommuteId = suggestCommuteId;
+    this.__legStatus = legStatus;
     this.__setActive = function(id) { activeCommuteId = id; activeLegIndex = 0; legBoarded = []; };
   `, sandbox);
   sandbox.ScheduleService.init(schedule);
@@ -272,6 +274,10 @@ console.log('\nScenario 10: Delete confirmation (two-step, never a silent delete
   sb.__deleteRoundTrip(trip);
   const afterCount = sb.__getCommutes().filter(c => !c.demo).length;
   check('confirmed delete actually removes BOTH members of the round trip', afterCount === beforeCount - trip.members.length);
+  const reloaded = makeSandbox(sharedStorage);
+  reloaded.__loadCommutes();
+  check('round-trip deletion persists after reload',
+    !reloaded.__getCommutes().some(c => trip.members.some(member => member.id === c.id)));
 }
 
 console.log('\nScenario 11: Privacy masking (PostHog maskTextSelector covers the new screen)');
@@ -295,11 +301,30 @@ console.log('\nScenario 12: "Set as default/preferred commute" (requirement 4)')
   check('the currently-default trip shows a "Default" badge', /Default/.test(html));
   check('a non-default trip offers a "Set as default" action', /Set as default/.test(html));
 
-  // Simulate clicking "Set as default" for Trip B (this fake DOM's
-  // querySelectorAll() is a stub, so we call the same underlying function
-  // the click handler calls -- activateCommute() -- directly).
-  sb.__setActive('cmt_b_morning');
-  check('after setting a new default, activeCommuteId reflects the rider\'s choice', sb.__getActiveCommuteId() === 'cmt_b_morning');
+  const defaultButton = makeFakeElement('default-button');
+  defaultButton.setAttribute('data-default-trip', 'trip_b');
+  const screen = fakeElements.commutesScreen;
+  const originalQuery = screen.querySelectorAll;
+  screen.querySelectorAll = selector => selector === '[data-default-trip]' ? [defaultButton] : [];
+  try {
+    sb.__renderCommutesScreen();
+    defaultButton.click();
+  } finally {
+    screen.querySelectorAll = originalQuery;
+  }
+  check('clicking Set as default updates Today’s active commute', sb.__activeCommute().id === 'cmt_b_morning');
+  check('Commutes highlights the selected default', /data-trip="trip_b"[\s\S]*?cx-featured-badge/.test(screen.innerHTML));
+
+  const { parseIntent, generateResponse } = require('../docs/app/connection_copilot.js');
+  const now = tue(7, 0);
+  const suggested = sb.__getCommutes().find(c => c.id === sb.__suggestCommuteId(now));
+  const answer = generateResponse(parseIntent('What is my next commute?'), sb.__activeCommute(), now, {
+    getSavedCommutes: sb.__getCommutes, suggestCommuteId: sb.__suggestCommuteId,
+    commutePlan: sb.__commutePlan, legStatus: sb.__legStatus
+  });
+  check('Ask’s next commute uses the same automatic recommendation as Today at startup',
+    !!suggested && answer.text.includes(`**${suggested.name}**`));
+
 }
 
 console.log('\nScenario 13: Overlapping saved commutes -> an honest heads-up, not a silent guess (requirement 5)');
@@ -315,6 +340,84 @@ console.log('\nScenario 13: Overlapping saved commutes -> an honest heads-up, no
   sb.__setCommutes([distinctA, distinctB]);
   const notAmbiguous = sb.__ambiguousCommutes(tue(7, 0));
   check('two commutes with clearly DIFFERENT departure times are NOT flagged as ambiguous', notAmbiguous.length < 2);
+}
+
+console.log('\nScenario 14: Legacy fixed commute save, reload, and re-edit');
+{
+  const legacy = {
+    id: 'cmt_stabilization_fixed', name: 'Fixture · Morning',
+    recurringDays: [4, 2], arrivalBuffer: 14, walkMinutes: 8,
+    destinationLabel: 'Fixture destination', customPreference: { enabled: true },
+    legs: [
+      { serviceId: 'hblr_port_imperial_to_hblr_hoboken', preferredTime: '07:13', customLegField: true },
+      { serviceId: 'path_hoboken_to_path_33rd', preferredTime: '07:51' }
+    ]
+  };
+  const storage = makeStorage();
+  let editor = makeSandbox(storage);
+  editor.__setCommutes([legacy]);
+  editor.__setActive(legacy.id);
+  editor.__openSetup(editor.__roundTripsOf([legacy])[0]);
+  const draft = editor.__getTripDraft();
+  check('legacy mode and saved preferred departures initialize in the form',
+    draft.morningMode === 'fixed' && draft.morningLegs[1].preferredTime === '07:51' &&
+    /value="07:13" selected/.test(fakeElements.sheetBody.innerHTML));
+  check('legacy name, destination, recurrence, buffer, and walk initialize',
+    draft.name === legacy.name && draft.destinationLabel === legacy.destinationLabel &&
+    draft.recurringDays.join() === legacy.recurringDays.join() && draft.arrivalBuffer === 14 && draft.walkMinutes === 8);
+  editor.__setTripDraftField('name', 'Renamed fixture');
+  editor.__saveSetup();
+
+  editor = makeSandbox(storage);
+  editor.__loadCommutes();
+  let saved = editor.__getCommutes().find(c => c.id === legacy.id);
+  const assertLegacy = expected => JSON.stringify(saved) === JSON.stringify(expected);
+  check('save and reload preserve ID, implicit fixed mode, leg metadata, and optional fields',
+    assertLegacy({ ...legacy, name: 'Renamed fixture' }));
+  editor.__openSetup(editor.__roundTripsOf([saved])[0]);
+  check('subsequent editor still initializes as a one-way fixed commute',
+    editor.__getTripDraft().morningMode === 'fixed' && editor.__getTripDraft().eveningLegs.length === 0);
+  editor.__getTripDraft().morningLegs[0].preferredTime = '07:15';
+  editor.__setTripDraftField('walkMinutes', 11);
+  editor.__saveSetup();
+  editor.__loadCommutes();
+  saved = editor.__getCommutes().find(c => c.id === legacy.id);
+  check('explicit departure and walk edits persist without changing other preferences',
+    assertLegacy({ ...legacy, name: 'Renamed fixture', walkMinutes: 11,
+      legs: [{ ...legacy.legs[0], preferredTime: '07:15' }, legacy.legs[1]] }));
+}
+
+console.log('\nScenario 15: Editing paired preferences and keeping a surviving evening route');
+{
+  const storage = makeStorage();
+  let editor = makeSandbox(storage);
+  const morning = { id: 'fixture-out', name: 'Pair · Morning', roundTripId: 'fixture-pair', tripDirection: 'morning',
+    scheduleMode: 'arrive_by', arrivalGoal: '08:45', recurringDays: [2], walkMinutes: 7,
+    legs: [{ serviceId: 'hblr_port_imperial_to_hblr_hoboken', preferredTime: 'next' }] };
+  const evening = { id: 'fixture-back', name: 'Pair · Evening', roundTripId: 'fixture-pair', tripDirection: 'evening',
+    scheduleMode: 'next_available', departAfter: '18:16', recurringDays: [4], walkMinutes: 12,
+    destinationLabel: 'Return fixture', legs: [{ serviceId: 'hblr_hoboken_to_hblr_port_imperial', preferredTime: 'next' }] };
+  editor.__setCommutes([morning, evening]);
+  editor.__openSetup(editor.__roundTripsOf([morning, evening])[0]);
+  editor.__setTripDraftField('name', 'Updated pair');
+  editor.__saveSetup();
+  editor = makeSandbox(storage);
+  editor.__loadCommutes();
+  const pair = editor.__getCommutes().filter(c => c.roundTripId === 'fixture-pair');
+  check('renaming preserves each paired member’s separate recurrence, mode, preferences, and ID',
+    JSON.stringify(pair) === JSON.stringify([{ ...morning, name: 'Updated pair · Morning' }, { ...evening, name: 'Updated pair · Evening' }]));
+  editor.__openSetup(editor.__roundTripsOf(pair)[0]);
+  editor.__setTripDraftField('morningLegs', []);
+  editor.__saveSetup();
+  editor.__loadCommutes();
+  const survivor = editor.__getCommutes().find(c => c.id === evening.id);
+  const trip = editor.__roundTripsOf([survivor])[0];
+  check('removing the morning route leaves a single evening route with the same departure floor and ID',
+    !editor.__getCommutes().some(c => c.id === morning.id) && trip.morning === null &&
+    trip.evening.id === evening.id && !trip.roundTripId && survivor.departAfter === '18:16');
+  editor.__openSetup(trip);
+  check('subsequent edit keeps the evening direction and original floor',
+    editor.__getTripDraft().morningLegs.length === 0 && editor.__getTripDraft().departAfter === '18:16');
 }
 
 console.log('\n============================================================');

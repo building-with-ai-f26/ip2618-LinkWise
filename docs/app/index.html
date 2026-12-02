@@ -21,6 +21,7 @@
       posthog.init('phc_nC3wqKwauh3i3c4JAT2mxivyRa87XozwNwSRGJFZaDpL', {
         api_host: 'https://us.i.posthog.com',
         person_profiles: 'identified_only',
+        autocapture: { capture_copied_text: false },
         disable_session_recording: declined,            // honor tester opt-out
         // Mask every place user-entered commute names / destinations are rendered,
         // across the redesigned dashboard, My Commutes drawer, countdown, and
@@ -34,8 +35,9 @@
           // .cx-route-text/.cx-route-sub (the vertical route timeline, which
           // can include a rider-entered destinationLabel) carry the same
           // kind of user-entered commute/destination data as .cmx-name did
-          // in the old drawer.
-          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label, .cx-name, .cx-route-text, .cx-route-sub'
+          // in the old drawer. The Ask containers cover all message roles,
+          // response cards, and suggested questions.
+          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label, .cx-name, .cx-route-text, .cx-route-sub, #copilot-messages, #copilot-suggestions'
         }
       });
       // Tester privacy notice + “Decline recording” control.
@@ -892,7 +894,7 @@
     </svg>
   </div>
 
-  <div id="copilot-panel" class="copilot-panel" style="display:none;">
+  <div id="copilot-panel" class="copilot-panel ph-no-capture ph-no-autocapture" style="display:none;">
     <div class="copilot-header">
       <div class="copilot-title">
         <strong>Ask LinkWise</strong>

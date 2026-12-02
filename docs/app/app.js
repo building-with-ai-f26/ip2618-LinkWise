@@ -603,7 +603,6 @@ function loadCommutes() {
 function saveCommutes() {
   try {
     localStorage.setItem(COMMUTES_KEY, JSON.stringify(commutes));
-    showToast('✓ Saved', 'success');
   } catch (e) {
     if (e.name === 'QuotaExceededError') {
       showToast('⚠ Storage full — delete old commutes to free space', 'error');
@@ -611,7 +610,10 @@ function saveCommutes() {
       showToast('Save failed · Check storage settings', 'error');
     }
     console.error('[LinkWise] saveCommutes failed:', e);
+    return false;
   }
+  showToast('✓ Saved', 'success');
+  return true;
 }
 
 function randId(prefix) {
@@ -1506,8 +1508,8 @@ function roundTripsOf(list) {
   }
   return order.map(key => {
     const members = groups[key];
-    const morning = members.find(c => c.tripDirection === 'morning') || (members.length === 1 ? members[0] : null);
     const evening = members.find(c => c.tripDirection === 'evening') || null;
+    const morning = members.find(c => c.tripDirection === 'morning') || (members.length === 1 && !evening ? members[0] : null);
     const isRealRoundTrip = key.indexOf('__single__') !== 0;
     return {
       roundTripId: isRealRoundTrip ? key : null,
@@ -1706,8 +1708,9 @@ function renderCommutesScreen() {
 // both exist) in one confirmed action -- never a silent/partial delete.
 function deleteRoundTrip(trip) {
   const ids = trip.members.map(m => m.id);
+  const previousCommutes = commutes;
   commutes = commutes.filter(c => !ids.includes(c.id));
-  saveCommutes();
+  if (!saveCommutes()) { commutes = previousCommutes; return; }
   if (ids.includes(activeCommuteId)) { activeCommuteId = suggestCommuteId(new Date()); activeLegIndex = 0; legBoarded = []; }
   renderCommutesScreen();
   renderAll();
@@ -1746,19 +1749,28 @@ function openRoundTripSetup(trip, opts) {
       eveningLegs: []
     };
   } else if (trip) {
+    const { morning, evening } = trip;
+    const primary = morning || evening;
     tripDraft = {
       _roundTripId: trip.roundTripId,
       _existingMembers: trip.members.slice(),
-      name: (trip.name || '').replace(/\s*\u00b7\s*(Morning|Evening)$/i, ''),
-      destinationLabel: (trip.morning && trip.morning.destinationLabel) || '',
-      recurringDays: ((trip.morning && trip.morning.recurringDays) || (trip.evening && trip.evening.recurringDays) || [1, 2, 3, 4, 5]).slice(),
-      arrivalGoal: (trip.morning && trip.morning.arrivalGoal) || '09:00',
-      departAfter: (trip.evening && trip.evening.departAfter) || '17:00',
-      arrivalBuffer: commuteArrivalBuffer(trip.morning || trip.evening || trip.members[0]),
-      walkMinutes: commuteWalkMinutes(trip.morning || trip.evening || trip.members[0]),
-      morningLegs: trip.morning ? trip.morning.legs.map(l => ({ serviceId: l.serviceId, preferredTime: l.preferredTime })) : [],
-      eveningLegs: trip.evening ? trip.evening.legs.map(l => ({ serviceId: l.serviceId, preferredTime: l.preferredTime })) : []
+      _morning: morning,
+      _evening: evening,
+      name: trip.roundTripId ? (trip.name || '').replace(/\s*\u00b7\s*(Morning|Evening)$/i, '') : trip.name || '',
+      destinationLabel: primary.destinationLabel || '',
+      recurringDays: (primary.recurringDays || []).slice(),
+      arrivalGoal: (morning && morning.arrivalGoal) || '09:00',
+      departAfter: evening ? evening.departAfter || '' : '17:00',
+      morningDepartAfter: (morning && morning.departAfter) || '',
+      eveningArrivalGoal: (evening && evening.arrivalGoal) || '09:00',
+      arrivalBuffer: commuteArrivalBuffer(primary),
+      walkMinutes: commuteWalkMinutes(primary),
+      morningLegs: morning ? morning.legs.map(l => ({ ...l })) : [],
+      eveningLegs: evening ? evening.legs.map(l => ({ ...l })) : [],
+      morningMode: morning ? commuteMode(morning) : 'arrive_by',
+      eveningMode: evening ? commuteMode(evening) : 'next_available'
     };
+    tripDraft._initial = { ...tripDraft, recurringDays: tripDraft.recurringDays.slice() };
   } else {
     tripDraft = {
       _roundTripId: null, _existingMembers: [],
@@ -1777,10 +1789,23 @@ function closeRoundTripSetup() {
   tripDraft = null;
 }
 
-// One editable leg row (service picker only -- "next available train" is
-// assumed for every leg except the first, exactly like the legacy editor;
-// only existing, real services are ever offered, never invented).
-function legRowHtml(leg, i, group) {
+function tripModePicker(group, mode) {
+  return `<label class="fld"><span class="fld-k">Planning mode</span>
+    <select data-trip-mode="${group}">
+      <option value="arrive_by" ${mode === 'arrive_by' ? 'selected' : ''}>Arrive by a target time</option>
+      <option value="fixed" ${mode === 'fixed' ? 'selected' : ''}>Fixed departure train</option>
+      <option value="next_available" ${mode === 'next_available' ? 'selected' : ''}>Next available</option>
+    </select></label>`;
+}
+
+function legRowHtml(leg, i, group, mode) {
+  const preferred = leg.preferredTime || 'next';
+  const service = ScheduleService.service(leg.serviceId);
+  const unavailableService = !service
+    ? `<option value="${esc(leg.serviceId)}" selected>Saved service unavailable</option>` : '';
+  const times = mode === 'fixed' ? departureTimeOptions(leg.serviceId, preferred, tripDraft.recurringDays) : '';
+  const savedTime = preferred !== 'next' && !times.includes(`value="${esc(preferred)}"`)
+    ? `<option value="${esc(preferred)}" selected>${esc(preferred)} (saved preference)</option>` : '';
   return `
     <div class="leg-edit" data-leg="${i}" data-group="${group}">
       <div class="leg-edit-head">
@@ -1789,8 +1814,15 @@ function legRowHtml(leg, i, group) {
       </div>
       <label class="fld">
         <span class="fld-k">Service</span>
-        <select data-field="serviceId" data-leg="${i}" data-group="${group}">${serviceOptions(leg.serviceId)}</select>
+        <select data-field="serviceId" data-leg="${i}" data-group="${group}">${unavailableService}${serviceOptions(service?.id)}</select>
       </label>
+      ${mode === 'fixed' ? `<label class="fld">
+        <span class="fld-k">Preferred departure</span>
+        <select data-field="preferredTime" data-leg="${i}" data-group="${group}">
+          <option value="next" ${preferred === 'next' ? 'selected' : ''}>Next available</option>
+          ${times}${savedTime}
+        </select>
+      </label>` : ''}
     </div>`;
 }
 
@@ -1803,8 +1835,10 @@ function renderRoundTripSetup() {
     `<button type="button" class="day-toggle ${tripDraft.recurringDays.includes(dayNum) ? 'on' : ''}" data-day="${dayNum}">${CX_WEEK_LABELS[dayNum]}</button>`
   ).join('');
 
-  const morningRows = tripDraft.morningLegs.map((l, i) => legRowHtml(l, i, 'morning')).join('');
-  const eveningRows = tripDraft.eveningLegs.map((l, i) => legRowHtml(l, i, 'evening')).join('');
+  const morningMode = tripDraft.morningMode || 'arrive_by';
+  const eveningMode = tripDraft.eveningMode || 'next_available';
+  const morningRows = tripDraft.morningLegs.map((l, i) => legRowHtml(l, i, 'morning', morningMode)).join('');
+  const eveningRows = tripDraft.eveningLegs.map((l, i) => legRowHtml(l, i, 'evening', eveningMode)).join('');
 
   body.innerHTML = `
     <label class="fld">
@@ -1822,21 +1856,27 @@ function renderRoundTripSetup() {
       <p class="fld-hint">Tuesday is this build’s fully validated timetable-backed reference day. Other weekdays may be saved, but may not have complete schedule-backed recommendations yet.</p>
     </div>
 
-    <div class="cx-legset-label">Morning route (arrive-by)</div>
+    <div class="cx-legset-label">Morning route</div>
+    ${tripDraft._morning ? tripModePicker('morning', morningMode) : ''}
     <div class="legs-edit" id="tdMorningLegs">${morningRows || '<p class="hint">No morning route yet.</p>'}</div>
     <button type="button" class="btn btn-ghost" id="tdAddMorningLeg">+ Add morning leg</button>
-    <label class="fld" style="margin-top:10px;">
+    ${tripDraft.morningLegs.length && morningMode === 'arrive_by' ? `<label class="fld" style="margin-top:10px;">
       <span class="fld-k">Desired morning arrival time</span>
       <input id="tdArrivalGoal" type="time" value="${esc(tripDraft.arrivalGoal || '09:00')}" />
-    </label>
+    </label>` : ''}
 
-    <div class="cx-legset-label">Evening route (leave after)</div>
+    ${tripDraft.morningLegs.length && morningMode === 'next_available' ? `<label class="fld">
+      <span class="fld-k">Leave after (optional)</span>
+      <input id="tdMorningDepartAfter" type="time" value="${esc(tripDraft.morningDepartAfter)}" />
+    </label>` : ''}
+    <div class="cx-legset-label">Evening route</div>
+    ${tripDraft._evening ? tripModePicker('evening', eveningMode) : ''}
     <div class="legs-edit" id="tdEveningLegs">${eveningRows || '<p class="hint">No evening route yet.</p>'}</div>
     <button type="button" class="btn btn-ghost" id="tdAddEveningLeg">+ Add evening leg</button>
-    <label class="fld" style="margin-top:10px;">
-      <span class="fld-k">Desired evening leave-after time</span>
-      <input id="tdDepartAfter" type="time" value="${esc(tripDraft.departAfter || '17:00')}" />
-    </label>
+    ${tripDraft.eveningLegs.length && eveningMode !== 'fixed' ? `<label class="fld" style="margin-top:10px;">
+      <span class="fld-k">${eveningMode === 'arrive_by' ? 'Desired evening arrival time' : 'Desired evening leave-after time'}</span>
+      <input id="tdDepartAfter" type="time" value="${esc(eveningMode === 'arrive_by' ? tripDraft.eveningArrivalGoal : tripDraft.departAfter)}" />
+    </label>` : ''}
 
     <div class="cx-section-label">Preferences</div>
     <div class="fld fld-inline">
@@ -1852,8 +1892,19 @@ function renderRoundTripSetup() {
 
   el('tdName').addEventListener('input', e => { tripDraft.name = e.target.value; });
   el('tdDest').addEventListener('input', e => { tripDraft.destinationLabel = e.target.value; });
-  el('tdArrivalGoal').addEventListener('input', e => { tripDraft.arrivalGoal = e.target.value; });
-  el('tdDepartAfter').addEventListener('input', e => { tripDraft.departAfter = e.target.value; });
+  document.getElementById('tdArrivalGoal')?.addEventListener('input', e => { tripDraft.arrivalGoal = e.target.value; });
+  document.getElementById('tdDepartAfter')?.addEventListener('input', e => {
+    tripDraft[eveningMode === 'arrive_by' ? 'eveningArrivalGoal' : 'departAfter'] = e.target.value;
+  });
+  const morningDepart = document.getElementById('tdMorningDepartAfter');
+  if (morningDepart) morningDepart.addEventListener('input', e => { tripDraft.morningDepartAfter = e.target.value; });
+
+  body.querySelectorAll('[data-trip-mode]').forEach(sel => {
+    sel.addEventListener('change', e => {
+      tripDraft[sel.getAttribute('data-trip-mode') + 'Mode'] = e.target.value;
+      renderRoundTripSetup();
+    });
+  });
   const bufEl = document.getElementById('tdBuffer');
   if (bufEl) bufEl.addEventListener('input', e => { const v = parseInt(e.target.value, 10); tripDraft.arrivalBuffer = Number.isFinite(v) ? v : 0; });
   const walkEl = document.getElementById('tdWalk');
@@ -1874,8 +1925,13 @@ function renderRoundTripSetup() {
       const i = +sel.getAttribute('data-leg');
       const group = sel.getAttribute('data-group');
       const arr = group === 'morning' ? tripDraft.morningLegs : tripDraft.eveningLegs;
-      arr[i].serviceId = e.target.value;
-      arr[i].preferredTime = 'next';
+      const field = sel.getAttribute('data-field');
+      if (field === 'preferredTime') {
+        arr[i].preferredTime = e.target.value;
+      } else {
+        arr[i].serviceId = e.target.value;
+        renderRoundTripSetup();
+      }
     });
   });
   body.querySelectorAll('[data-remove-leg]').forEach(btn => {
@@ -1895,54 +1951,55 @@ function renderRoundTripSetup() {
   el('tdCancelBtn').addEventListener('click', closeRoundTripSetup);
 }
 
-// Persist the draft as ONE OR TWO commute records (morning arrive_by +
-// evening leave-after), sharing a roundTripId. Only ADDS/UPDATES/REMOVES the
-// specific member commutes belonging to THIS round trip -- every other saved
-// commute is untouched (no destructive migration, ever).
+// Update only the records in this draft. The initial values let a shared
+// field update both directions when edited while preserving direction-specific
+// preferences on unrelated saves.
 function saveRoundTripSetup() {
+  const { _initial: initial, morningLegs, eveningLegs } = tripDraft;
+  const paired = morningLegs.length > 0 && eveningLegs.length > 0;
+  if (!morningLegs.length && !eveningLegs.length) { closeRoundTripSetup(); return; }
+
+  const roundTripId = paired ? (tripDraft._roundTripId || randId('trip_')) : undefined;
   const name = tripDraft.name.trim() || 'My commute';
-  const destLabel = tripDraft.destinationLabel.trim();
-  const recurringDays = tripDraft.recurringDays.slice().sort();
-  const buffer = Number.isFinite(tripDraft.arrivalBuffer) ? tripDraft.arrivalBuffer : 10;
-  const walk = Number.isFinite(tripDraft.walkMinutes) ? tripDraft.walkMinutes : 0;
-  const hasMorning = tripDraft.morningLegs.length > 0;
-  const hasEvening = tripDraft.eveningLegs.length > 0;
-
-  if (!hasMorning && !hasEvening) { closeRoundTripSetup(); return; }
-
-  const existingMorning = (tripDraft._existingMembers || []).find(m => m.tripDirection === 'morning');
-  const existingEvening = (tripDraft._existingMembers || []).find(m => m.tripDirection === 'evening');
-  const roundTripId = (hasMorning && hasEvening) ? (tripDraft._roundTripId || randId('trip_')) : tripDraft._roundTripId;
+  const days = [...tripDraft.recurringDays].sort();
+  const daysChanged = !initial || days.join(',') !== [...initial.recurringDays].sort().join(',');
+  const makeMember = (direction, existing, legs, mode, goalKey, floorKey) => {
+    const member = { ...existing, id: existing?.id || randId('cmt_'), legs };
+    if (!existing || tripDraft.name !== initial.name || paired !== Boolean(tripDraft._roundTripId)) {
+      member.name = paired ? `${name} · ${direction === 'morning' ? 'Morning' : 'Evening'}` : name;
+    }
+    if (paired) {
+      member.roundTripId = roundTripId;
+      member.tripDirection = direction;
+    } else if (tripDraft._roundTripId) {
+      delete member.roundTripId;
+      member.tripDirection = direction;
+    } else if (!existing && direction === 'evening') {
+      member.tripDirection = direction;
+    }
+    if (!existing || mode !== initial[direction + 'Mode']) member.scheduleMode = mode;
+    if (!existing || daysChanged) member.recurringDays = days.slice();
+    for (const key of ['arrivalBuffer', 'walkMinutes']) {
+      if (!existing || tripDraft[key] !== initial[key]) member[key] = tripDraft[key];
+    }
+    if ((!existing && direction === 'morning') || (existing && tripDraft.destinationLabel !== initial.destinationLabel && existing === (tripDraft._morning || tripDraft._evening))) {
+      member.destinationLabel = tripDraft.destinationLabel.trim() || undefined;
+    }
+    if (mode === 'arrive_by' && (!existing || tripDraft[goalKey] !== initial[goalKey] || (mode !== initial[direction + 'Mode'] && !existing.arrivalGoal))) {
+      member.arrivalGoal = tripDraft[goalKey] || '09:00';
+    }
+    if (mode === 'next_available' && (!existing || tripDraft[floorKey] !== initial[floorKey])) {
+      member.departAfter = tripDraft[floorKey] || undefined;
+    }
+    return member;
+  };
 
   const newMembers = [];
-  if (hasMorning) {
-    newMembers.push({
-      id: (existingMorning && existingMorning.id) || randId('cmt_'),
-      name: hasEvening ? `${name} \u00b7 Morning` : name,
-      roundTripId: roundTripId || undefined,
-      tripDirection: hasEvening ? 'morning' : undefined,
-      scheduleMode: 'arrive_by',
-      arrivalGoal: tripDraft.arrivalGoal || '09:00',
-      arrivalBuffer: buffer,
-      walkMinutes: walk,
-      destinationLabel: destLabel || undefined,
-      recurringDays: recurringDays.slice(),
-      legs: tripDraft.morningLegs.map(l => ({ serviceId: l.serviceId, preferredTime: 'next' }))
-    });
+  if (morningLegs.length) {
+    newMembers.push(makeMember('morning', tripDraft._morning, morningLegs, tripDraft.morningMode || 'arrive_by', 'arrivalGoal', 'morningDepartAfter'));
   }
-  if (hasEvening) {
-    newMembers.push({
-      id: (existingEvening && existingEvening.id) || randId('cmt_'),
-      name: hasMorning ? `${name} \u00b7 Evening` : name,
-      roundTripId: roundTripId || undefined,
-      tripDirection: hasMorning ? 'evening' : undefined,
-      scheduleMode: 'next_available',
-      departAfter: tripDraft.departAfter || '17:00',
-      arrivalBuffer: buffer,
-      walkMinutes: walk,
-      recurringDays: recurringDays.slice(),
-      legs: tripDraft.eveningLegs.map(l => ({ serviceId: l.serviceId, preferredTime: 'next' }))
-    });
+  if (eveningLegs.length) {
+    newMembers.push(makeMember('evening', tripDraft._evening, eveningLegs, tripDraft.eveningMode || 'next_available', 'eveningArrivalGoal', 'departAfter'));
   }
 
   // Remove OLD member commutes of this trip that are no longer produced
@@ -1950,12 +2007,13 @@ function saveRoundTripSetup() {
   // this trip's own previous members, never any other saved commute.
   const oldIds = (tripDraft._existingMembers || []).map(m => m.id);
   const newIds = newMembers.map(m => m.id);
+  const previousCommutes = commutes;
   commutes = commutes.filter(c => !oldIds.includes(c.id) || newIds.includes(c.id));
   newMembers.forEach(m => {
     const idx = commutes.findIndex(x => x.id === m.id);
     if (idx >= 0) commutes[idx] = m; else commutes.push(m);
   });
-  saveCommutes();
+  if (!saveCommutes()) { commutes = previousCommutes; return; }
 
   if (!activeCommuteId || !commutes.some(c => c.id === activeCommuteId)) {
     activeCommuteId = newMembers[0] ? newMembers[0].id : suggestCommuteId(new Date());
@@ -2925,8 +2983,10 @@ async function init() {
 
   renderAll();
 
-  // Close the onboarding sheet by tapping the backdrop.
-  el('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeOnboarding(); });
+  el('sheet').addEventListener('click', e => {
+    if (e.target.id !== 'sheet') return;
+    if (tripDraft) closeRoundTripSetup(); else closeOnboarding();
+  });
 
   // Close the My Commutes / Explore drawer by tapping the backdrop or Close.
   el('drawer').addEventListener('click', e => { if (e.target.id === 'drawer') closeDrawer(); });
@@ -3059,7 +3119,17 @@ function addMessage(role, text, card = null, scroll = true) {
 
   const bubble = document.createElement('div');
   bubble.className = 'copilot-bubble';
-  bubble.innerHTML = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
+  bubble.style.whiteSpace = 'pre-wrap';
+  const parts = role === 'user' ? [String(text)] : String(text).split(/\*\*([^*]+)\*\*/g);
+  parts.forEach((part, index) => {
+    if (index % 2 === 0) {
+      bubble.appendChild(document.createTextNode(part));
+    } else {
+      const strong = document.createElement('strong');
+      strong.textContent = part;
+      bubble.appendChild(strong);
+    }
+  });
   messageDiv.appendChild(bubble);
 
   if (card) {
@@ -3082,134 +3152,134 @@ function renderCard(card) {
     cardEl.innerHTML = `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Transfer at</span>
-        <span class="copilot-card-value">${card.station}</span>
+        <span class="copilot-card-value">${esc(card.station)}</span>
       </div>
       ${card.arriveAt ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Arrive</span>
-        <span class="copilot-card-value">${card.arriveAt}</span>
+        <span class="copilot-card-value">${esc(card.arriveAt)}</span>
       </div>` : ''}
       ${card.departAt ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Connecting train</span>
-        <span class="copilot-card-value">${card.departAt}</span>
+        <span class="copilot-card-value">${esc(card.departAt)}</span>
       </div>` : ''}
       ${card.transferMin !== null && card.transferMin !== undefined ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Transfer time</span>
-        <span class="copilot-card-value">${card.transferMin} min</span>
+        <span class="copilot-card-value">${esc(card.transferMin)} min</span>
       </div>` : ''}
-      ${card.feasibility ? `<span class="copilot-card-badge ${card.feasibility.toLowerCase()}">${card.feasibility}</span>` : ''}
-      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+      ${card.feasibility ? `<span class="copilot-card-badge ${esc(card.feasibility.toLowerCase())}">${esc(card.feasibility)}</span>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
     `;
   } else if (card.type === 'departure') {
     cardEl.innerHTML = `
       ${card.operator ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Operator</span>
-        <span class="copilot-card-value">${card.operator}</span>
+        <span class="copilot-card-value">${esc(card.operator)}</span>
       </div>` : ''}
       ${card.station ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">From</span>
-        <span class="copilot-card-value">${card.station}</span>
+        <span class="copilot-card-value">${esc(card.station)}</span>
       </div>` : ''}
       ${card.departAt ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Departs</span>
-        <span class="copilot-card-value">${card.departAt}</span>
+        <span class="copilot-card-value">${esc(card.departAt)}</span>
       </div>` : ''}
       ${card.headsign ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Toward</span>
-        <span class="copilot-card-value">${card.headsign}</span>
+        <span class="copilot-card-value">${esc(card.headsign)}</span>
       </div>` : ''}
-      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
     `;
   } else if (card.type === 'arrival') {
     cardEl.innerHTML = `
       ${card.departAt ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Depart</span>
-        <span class="copilot-card-value">${card.departAt}</span>
+        <span class="copilot-card-value">${esc(card.departAt)}</span>
       </div>` : ''}
       ${card.arriveAt ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Arrive</span>
-        <span class="copilot-card-value">${card.arriveAt}</span>
+        <span class="copilot-card-value">${esc(card.arriveAt)}</span>
       </div>` : ''}
       ${card.totalMin ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Total time</span>
-        <span class="copilot-card-value">${card.totalMin} min</span>
+        <span class="copilot-card-value">${esc(card.totalMin)} min</span>
       </div>` : ''}
-      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
     `;
   } else if (card.type === 'missed-train') {
     cardEl.innerHTML = `
       ${card.operator ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Operator</span>
-        <span class="copilot-card-value">${card.operator}</span>
+        <span class="copilot-card-value">${esc(card.operator)}</span>
       </div>` : ''}
       ${card.station ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">From</span>
-        <span class="copilot-card-value">${card.station}</span>
+        <span class="copilot-card-value">${esc(card.station)}</span>
       </div>` : ''}
       ${card.missedTime ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Missed</span>
-        <span class="copilot-card-value">${card.missedTime}</span>
+        <span class="copilot-card-value">${esc(card.missedTime)}</span>
       </div>` : ''}
       ${card.nextDepartAt ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Next departure</span>
-        <span class="copilot-card-value">${card.nextDepartAt}</span>
+        <span class="copilot-card-value">${esc(card.nextDepartAt)}</span>
       </div>` : ''}
       ${card.headsign ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Toward</span>
-        <span class="copilot-card-value">${card.headsign}</span>
+        <span class="copilot-card-value">${esc(card.headsign)}</span>
       </div>` : ''}
       ${card.departureDelay !== null && card.departureDelay !== undefined ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Departure delay</span>
-        <span class="copilot-card-value">${card.departureDelay} min</span>
+        <span class="copilot-card-value">${esc(card.departureDelay)} min</span>
       </div>` : ''}
       ${card.originalArrival && card.updatedArrival ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Original arrival</span>
-        <span class="copilot-card-value">${card.originalArrival}</span>
+        <span class="copilot-card-value">${esc(card.originalArrival)}</span>
       </div>
       <div class="copilot-card-row">
         <span class="copilot-card-label">Updated arrival</span>
-        <span class="copilot-card-value">${card.updatedArrival}</span>
+        <span class="copilot-card-value">${esc(card.updatedArrival)}</span>
       </div>` : card.updatedArrival ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Arrival</span>
-        <span class="copilot-card-value">${card.updatedArrival}</span>
+        <span class="copilot-card-value">${esc(card.updatedArrival)}</span>
       </div>` : ''}
       ${card.arrivalDelay !== null && card.arrivalDelay !== undefined && card.arrivalDelay !== 0 ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Arrival delay</span>
         <span class="copilot-card-value">${Math.abs(card.arrivalDelay)} min ${card.arrivalDelay > 0 ? 'later' : 'earlier'}</span>
       </div>` : ''}
-      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
     `;
   } else if (card.type === 'next-commute') {
     cardEl.innerHTML = `
       ${card.name ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Commute</span>
-        <span class="copilot-card-value">${card.name}</span>
+        <span class="copilot-card-value">${esc(card.name)}</span>
       </div>` : ''}
       ${card.boardAt ? `
       <div class="copilot-card-row">
         <span class="copilot-card-label">Boards</span>
-        <span class="copilot-card-value">${card.boardAt}${card.dayLabel ? ' · ' + card.dayLabel : ''}</span>
+        <span class="copilot-card-value">${esc(card.boardAt)}${card.dayLabel ? ' · ' + esc(card.dayLabel) : ''}</span>
       </div>` : ''}
-      ${card.dataSource ? `<span class="copilot-card-badge ${card.dataSource.toLowerCase()}">${card.dataSource}</span>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
     `;
   }
 

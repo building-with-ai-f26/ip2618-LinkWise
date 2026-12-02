@@ -88,6 +88,7 @@ function fakeDocument() {
   return {
     getElementById: (id) => fakeElements[id] || makeFakeElement(id),
     createElement: () => makeFakeElement('dynamic'),
+    createTextNode: textContent => ({ textContent }),
     addEventListener() {},
     body: makeFakeElement('body')
   };
