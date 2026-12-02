@@ -42,6 +42,7 @@ appJsSource = appJsSource.replace(initCallPattern, '\n');
 function makeFakeElement(id) {
   const attrs = {};
   const listeners = {};
+  let content = '';
   return {
     id,
     _attrs: attrs,
@@ -63,9 +64,12 @@ function makeFakeElement(id) {
     click() { (listeners['click'] || []).forEach(fn => fn({ target: this })); },
     style: {},
     innerHTML: '',
-    textContent: '',
+    children: [],
+    get firstChild() { return this.children[0] || null; },
+    get textContent() { return content + this.children.map(child => child.textContent).join(''); },
+    set textContent(value) { content = value; this.children = []; },
     value: '',
-    appendChild() {}, insertBefore() {},
+    appendChild(child) { this.children.push(child); }, insertBefore() {},
     querySelector: () => null, querySelectorAll: () => [],
     focus() {}
   };
@@ -77,7 +81,7 @@ const elementIds = [
   'headerDate', 'headerTitle', 'view-today', 'view-commutes', 'navTodayBtn', 'navCommutesBtn', 'navAskBtn',
   'drawer', 'drawerTitle', 'drawerBody', 'drawerCloseBtn', 'drawerAddBtn',
   'sheet', 'sheetTitle', 'sheetBody', 'commutesScreen',
-  'copilot-btn', 'copilot-panel', 'copilot-close-btn', 'copilot-send-btn', 'copilot-input',
+  'view-ask', 'ask-form', 'ask-scroll', 'ask-context', 'ask-setup', 'copilot-input',
   'copilot-messages', 'copilot-suggestions',
   'dashboard', 'countdown', 'commutesBtn', 'exploreBtn'
 ];
@@ -147,10 +151,10 @@ console.log('Test 1: Three-tab navigation actually switches views');
   
   sandbox.__switchTab('ask');
   check('Ask tab: drawer is closed', !fakeElements['drawer'].classList.contains('open'));
-  check('Ask tab: chat panel is displayed', fakeElements['copilot-panel'].style.display === 'flex');
+  check('Ask tab: dedicated view is active', fakeElements['view-ask'].classList.contains('active'));
   
   sandbox.__switchTab('today');
-  check('Back to Today: chat panel is closed', fakeElements['copilot-panel'].style.display === 'none');
+  check('Back to Today: Ask view is hidden', !fakeElements['view-ask'].classList.contains('active'));
   check('Back to Today: view-today is active again', fakeElements['view-today'].classList.contains('active'));
 }
 
@@ -223,6 +227,68 @@ console.log('\nTest 7: A demo-only commute (e.g. the MTA LIVE demo) still counts
   sandbox.__setCommutes([demoOnly]);
   sandbox.__initAppShell();
   check('Only a demo commute saved -> still treated as first-run (Commutes tab)', sandbox.__getActiveTab() === 'commutes');
+}
+
+console.log('\nPhase 5: Ask context, responses, and transcript');
+{
+  const copilotSource = fs.readFileSync(path.join(__dirname, '../docs/app/connection_copilot.js'), 'utf8');
+  vm.runInContext(copilotSource, sandbox);
+  const now = new Date(2025, 0, 14, 7);
+  const todayDeparture = vm.runInContext('selectLegDepartures', sandbox);
+  const askContext = vm.runInContext('askJourneyContext', sandbox);
+  const clock = vm.runInContext('fmtClock', sandbox);
+  const context = askContext(fictionalCommute, 0, now);
+  const expectedDeparture = todayDeparture(fictionalCommute, 0, now).deps[0].when;
+  check('Ask opening uses the same departure as Today with a DEMO label',
+    context.text.includes(clock(expectedDeparture)) && context.text.includes('DEMO'));
+  check('Ask opening offers the supported PATH prompt for a route with one PATH leg',
+    context.suggestions.includes('I missed the PATH'));
+  const singleLeg = { ...fictionalCommute, legs: [fictionalCommute.legs[0]] };
+  check('Ask omits the PATH prompt on a route without PATH', !askContext(singleLeg, 0, now).suggestions.includes('I missed the PATH'));
+  const unavailable = { ...fictionalCommute, legs: [{ serviceId: 'test-missing-service' }] };
+  check('Missing schedule shows UNAVAILABLE and no fabricated departure',
+    askContext(unavailable, 0, now).text.endsWith('UNAVAILABLE\nNo eligible departure is available.'));
+  const live = { ...fictionalCommute, legs: [{ serviceId: 'mta_times_sq_1_downtown' }] };
+  check('An unverified MTA departure is not labeled LIVE', !/\bLIVE ·/.test(askContext(live, 0, now).text));
+  const saturday = new Date(2025, 0, 18, 7);
+  check('Ask skips missed-train prompts outside the engine’s weekday scope',
+    !askContext(fictionalCommute, 0, saturday).suggestions.some(prompt => /^I missed/.test(prompt)));
+
+  vm.runInContext('initCopilot(); activeCommuteId = null; activeLegIndex = 0; legBoarded = [];', sandbox);
+  sandbox.__switchTab('ask');
+  check('Ask without a selection offers setup guidance', !fakeElements['ask-setup'].hidden &&
+    fakeElements['ask-context'].textContent.includes('Commutes'));
+  fakeElements['ask-setup'].click();
+  check('The setup action opens the Commutes tab', sandbox.__getActiveTab() === 'commutes');
+
+  sandbox.__setCommutes([fictionalCommute]);
+  sandbox.__fixtureNow = now;
+  vm.runInContext(`
+    activeCommuteId = 'cmt_fictional_shell_test';
+    Date = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [__fixtureNow.getTime()])); }
+    };
+  `, sandbox);
+  sandbox.__switchTab('ask');
+  check('Ask renders the selected commute context in the dedicated view',
+    fakeElements['ask-context'].textContent === context.text && fakeElements['ask-setup'].hidden);
+  const input = fakeElements['copilot-input'];
+  const form = fakeElements['ask-form'];
+  const messages = fakeElements['copilot-messages'];
+  input.value = 'What is my next commute?';
+  let prevented = false;
+  form._listeners.submit[0]({ preventDefault() { prevented = true; } });
+  check('Form submission runs the deterministic answer with the same departure',
+    prevented && input.value === '' && messages.children.length === 2 &&
+    messages.children[1].textContent.includes(clock(expectedDeparture)));
+  const messagesBefore = [...messages.children];
+  const suggestionsBefore = fakeElements['copilot-suggestions'].textContent;
+  sandbox.__switchTab('today');
+  sandbox.__switchTab('commutes');
+  sandbox.__switchTab('ask');
+  check('Ask retains the same message nodes and follow-up suggestions across tab switches',
+    messages.children.length === 2 && messages.children.every((child, i) => child === messagesBefore[i]) &&
+    fakeElements['copilot-suggestions'].textContent === suggestionsBefore);
 }
 
 console.log('\n============================================================');

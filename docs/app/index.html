@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>LinkWise</title>
 
   <!-- Inter font -->
@@ -37,7 +37,7 @@
           // kind of user-entered commute/destination data as .cmx-name did
           // in the old drawer. The Ask containers cover all message roles,
           // response cards, and suggested questions.
-          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label, .cx-name, .cx-route-text, .cx-route-sub, #copilot-messages, #copilot-suggestions'
+          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label, .cx-name, .cx-route-text, .cx-route-sub, #ask-context, #copilot-messages, #copilot-suggestions'
         }
       });
       // Tester privacy notice + “Decline recording” control.
@@ -551,105 +551,52 @@
     }
 
     /* Build 5: Connection Copilot Chat Interface */
-    .copilot-fab {
-      position: fixed;
-      /* Build 5 Phase 2: raised to clear the new fixed bottom-nav (prevents
-         overlapping content). Kept functional (not removed) until the Ask
-         tab is validated -- see AGENTS.md Phase 5/6 notes. */
-      bottom: calc(var(--nav-h) + 16px + env(safe-area-inset-bottom, 0px));
-      right: 20px;
-      width: 56px;
-      height: 56px;
-      border-radius: 28px;
-      background: var(--brand);
-      color: #fff;
-      border: none;
-      box-shadow: 0 4px 12px rgba(87,6,140, 0.3);
-      display: grid;
-      place-items: center;
-      cursor: pointer;
-      transition: all 0.2s ease;
-      z-index: 150;
-    }
-    .copilot-fab:hover {
-      background: var(--brand-2);
-      box-shadow: 0 6px 16px rgba(87,6,140, 0.4);
-      transform: scale(1.05);
-    }
-    .copilot-fab:active {
-      transform: scale(0.95);
-    }
-
-    .copilot-panel {
-      position: fixed;
-      bottom: 90px;
-      right: 24px;
-      width: calc(100vw - 48px);
-      max-width: 400px;
-      max-height: 600px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      box-shadow: 0 8px 24px rgba(35, 29, 51, 0.15);
+    body:has(.ask-view.active) {
       display: flex;
       flex-direction: column;
-      z-index: 250; /* above .bottom-nav (200) while open */
+      height: 100vh;
+      height: 100dvh;
+      min-height: 0;
     }
-
-    .copilot-header {
+    body:has(.ask-view.active) .app-header,
+    body:has(.ask-view.active) .bottom-nav {
+      flex: none;
+      width: 100%;
+    }
+    body:has(.ask-view.active) .bottom-nav { position: static; }
+    .ask-view.active {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 16px 20px;
-      border-bottom: 1px solid var(--border);
-    }
-    .copilot-title {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-    .copilot-title strong {
-      font-size: 16px;
-      font-weight: 700;
-      color: var(--text);
-    }
-    .copilot-subtitle {
-      font-size: 12px;
-      color: var(--muted);
-    }
-    .copilot-close {
-      background: none;
-      border: none;
-      color: var(--muted);
-      cursor: pointer;
-      padding: 4px;
-      border-radius: 6px;
-      display: grid;
-      place-items: center;
-      transition: all 0.2s ease;
-    }
-    .copilot-close:hover {
-      background: rgba(87,6,140, 0.1);
-      color: var(--brand);
-    }
-
-    .copilot-messages {
       flex: 1;
+      flex-direction: column;
+      width: 100%;
+      max-width: 560px;
+      min-height: 0;
+      margin: 0 auto;
+      background: var(--card);
+    }
+    .ask-scroll {
+      flex: 1;
+      min-height: 0;
       overflow-y: auto;
+      overflow-wrap: anywhere;
       padding: 16px;
+    }
+    .ask-scroll:focus-visible { outline-offset: -2px; }
+    .ask-context {
+      background: var(--card-2);
+      border-radius: 16px 16px 16px 4px;
+      padding: 12px 14px;
+      width: fit-content;
+      max-width: 90%;
+      margin: 0 0 12px;
+      white-space: pre-line;
+    }
+    .ask-setup { min-height: 45px; margin-bottom: 12px; }
+    .ask-setup[hidden] { display: none; }
+    .copilot-messages {
       display: flex;
       flex-direction: column;
       gap: 12px;
-      min-height: 200px;
-      max-height: 400px;
-    }
-    .copilot-messages:empty::before {
-      content: 'Ask me about your journey!';
-      display: block;
-      text-align: center;
-      color: var(--muted);
-      font-size: 14px;
-      margin-top: 60px;
     }
 
     .copilot-message {
@@ -668,9 +615,9 @@
     .copilot-bubble {
       padding: 10px 14px;
       border-radius: 14px;
-      font-size: 14px;
+      font-size: 16px;
       line-height: 1.5;
-      word-wrap: break-word;
+      overflow-wrap: anywhere;
     }
     .copilot-message.user .copilot-bubble {
       background: var(--brand);
@@ -733,85 +680,49 @@
       color: #0e7490;
     }
 
+    .ask-controls { flex: none; padding: 8px 16px 12px; }
     .copilot-suggestions {
-      padding: 0 16px 12px;
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
     }
+    .copilot-suggestions:not(:empty) { margin-bottom: 8px; }
     .copilot-suggestion {
-      background: var(--card-2);
+      background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 999px;
+      border-radius: 12px;
+      min-height: 45px;
       padding: 6px 12px;
-      font-size: 13px;
+      font: inherit;
       color: var(--text);
       cursor: pointer;
-      transition: all 0.2s ease;
     }
-    .copilot-suggestion:hover {
-      background: rgba(87,6,140, 0.1);
-      border-color: var(--brand);
-      color: var(--brand);
-    }
-
-    .copilot-input-container {
-      display: flex;
-      gap: 8px;
-      padding: 12px 16px;
-      border-top: 1px solid var(--border);
-    }
+    .copilot-suggestion:hover { border-color: var(--brand); color: var(--brand); }
+    .copilot-input-container { display: flex; gap: 8px; }
     .copilot-input {
       flex: 1;
-      padding: 10px 14px;
+      min-width: 0;
+      min-height: 48px;
+      padding: 8px 12px;
       border: 1px solid var(--border);
-      border-radius: 999px;
-      font-size: 14px;
-      font-family: inherit;
-      outline: none;
-      background: var(--card-2);
-      color: var(--text);
-      transition: all 0.2s ease;
-    }
-    .copilot-input:focus {
-      border-color: var(--brand);
+      border-radius: 10px;
+      font: inherit;
       background: var(--card);
+      color: var(--text);
     }
     .copilot-send {
-      width: 40px;
-      height: 40px;
-      border-radius: 20px;
+      min-width: 48px;
+      min-height: 48px;
+      border-radius: 10px;
       background: var(--brand);
       color: #fff;
       border: none;
       cursor: pointer;
       display: grid;
       place-items: center;
-      transition: all 0.2s ease;
     }
-    .copilot-send:hover {
-      background: var(--brand-2);
-      transform: scale(1.05);
-    }
-    .copilot-send:active {
-      transform: scale(0.95);
-    }
+    .copilot-send:hover { background: var(--brand-2); }
 
-    @media (max-width: 480px) {
-      .copilot-panel {
-        bottom: 0;
-        right: 0;
-        left: 0;
-        width: 100%;
-        max-width: none;
-        max-height: 70vh;
-        border-radius: 16px 16px 0 0;
-      }
-      .copilot-fab {
-        bottom: 16px;
-        right: 16px;
-      }
-    }
   </style>
 </head>
 <body>
@@ -846,6 +757,27 @@
     <section id="commutesScreen"></section>
   </div>
 
+  <section class="tab-view ask-view ph-no-capture ph-no-autocapture" id="view-ask" role="tabpanel" aria-labelledby="navAskBtn">
+    <div class="ask-scroll" id="ask-scroll" role="region" aria-label="Ask conversation" tabindex="0">
+      <p class="ask-context" id="ask-context"></p>
+      <button class="btn btn-ghost ask-setup" id="ask-setup" type="button" hidden>Open Commutes</button>
+      <div class="copilot-messages" id="copilot-messages" role="log" aria-label="Messages"></div>
+    </div>
+    <div class="ask-controls">
+      <div class="copilot-suggestions" id="copilot-suggestions" role="group" aria-label="Suggested questions"></div>
+      <form class="copilot-input-container" id="ask-form">
+        <input type="text" id="copilot-input" class="copilot-input" aria-label="Question about your commute"
+          placeholder="Ask about your commute" autocomplete="off" enterkeyhint="send" />
+        <button class="copilot-send" id="copilot-send-btn" type="submit" aria-label="Send question">
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"></line>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+          </svg>
+        </button>
+      </form>
+    </div>
+  </section>
+
   <!-- Build 5 Phase 2: bottom tab navigation. -->
   <nav class="bottom-nav" role="tablist" aria-label="Main navigation">
     <button class="nav-tab" id="navTodayBtn" role="tab" aria-selected="true" aria-controls="view-today">
@@ -856,7 +788,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
       Commutes
     </button>
-    <button class="nav-tab" id="navAskBtn" role="tab" aria-selected="false" aria-controls="copilot-panel">
+    <button class="nav-tab" id="navAskBtn" role="tab" aria-selected="false" aria-controls="view-ask">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
       Ask
     </button>
@@ -887,53 +819,7 @@
     <button id="ph-decline" style="cursor:pointer;border:1px solid #475569;border-radius:8px;padding:8px 12px;font-weight:600;font-size:13px;color:#e2e8f0;background:transparent;">Decline recording</button>
   </div>
 
-  <!-- Ask LinkWise chat interface (Build 5) -->
-  <div id="copilot-btn" class="copilot-fab" title="Ask LinkWise">
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-    </svg>
-  </div>
-
-  <div id="copilot-panel" class="copilot-panel ph-no-capture ph-no-autocapture" style="display:none;">
-    <div class="copilot-header">
-      <div class="copilot-title">
-        <strong>Ask LinkWise</strong>
-        <span class="copilot-subtitle">Connection assistant</span>
-      </div>
-      <button class="copilot-close" id="copilot-close-btn" title="Close">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="18" y1="6" x2="6" y2="18"></line>
-          <line x1="6" y1="6" x2="18" y2="18"></line>
-        </svg>
-      </button>
-    </div>
-    
-    <div class="copilot-messages" id="copilot-messages">
-      <!-- Messages appear here -->
-    </div>
-    
-    <div class="copilot-suggestions" id="copilot-suggestions">
-      <!-- Suggested questions appear here -->
-    </div>
-    
-    <div class="copilot-input-container">
-      <input 
-        type="text" 
-        id="copilot-input" 
-        class="copilot-input" 
-        placeholder="Ask about your journey..."
-        autocomplete="off"
-      />
-      <button class="copilot-send" id="copilot-send-btn" title="Send">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="22" y1="2" x2="11" y2="13"></line>
-          <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-        </svg>
-      </button>
-    </div>
-  </div>
-
   <script src="connection_copilot.js"></script>
-  <script src="app.js?v=1"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

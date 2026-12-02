@@ -2584,15 +2584,7 @@ function renderAll() {
 }
 
 // ===========================================================================
-//  Build 5 Phase 2: App shell navigation (Today / Commutes / Ask).
-//
-//  This is ONLY a thin visibility/trigger layer over the EXISTING screens:
-//  switchTab() shows/hides the existing #view-today content, and opens/
-//  closes the EXISTING drawer and chat panel via their own existing
-//  functions. It does not re-render or redesign any of the three screens.
-//  Because nothing is destroyed/recreated on tab switch, chat history,
-//  onboarding drafts, and the dashboard's live countdown all persist
-//  automatically across tab changes.
+//  App shell navigation (Today / Commutes / Ask).
 // ===========================================================================
 
 // Human-readable local date for the header, e.g. "Tuesday, Dec 1".
@@ -2628,13 +2620,11 @@ function renderHeader() {
   }
 }
 
-// Switch the active tab: updates nav highlighting + header, shows the Today
-// view or opens the existing Commutes drawer / Ask chat panel. Reused by the
-// nav buttons AND by the pre-existing FAB/drawer triggers, so there is only
-// ever ONE source of truth for "which tab is active" and no duplicate active
-// chat widgets or inconsistent nav highlighting.
+// Switch views without recreating the Ask transcript.
 function switchTab(tab) {
+  const enteringAsk = tab === 'ask' && activeTab !== 'ask';
   activeTab = tab;
+  el('view-ask').classList.toggle('active', tab === 'ask');
 
   const todayView = el('view-today');
   if (todayView) todayView.classList.toggle('active', tab === 'today');
@@ -2658,20 +2648,9 @@ function switchTab(tab) {
     closeDrawer();
   }
 
-  // Ask: reuse the EXISTING chat panel open/close logic unchanged. Guarded
-  // so this never fights with the floating FAB's own click handler --
-  // both paths converge on the same copilotOpen/panel.style.display state.
-  const panel = el('copilot-panel');
-  if (tab === 'ask') {
-    if (panel && panel.style.display !== 'flex') {
-      copilotOpen = true;
-      panel.style.display = 'flex';
-      showWelcomeMessage();
-      window.posthog && posthog.capture('opened_copilot');
-    }
-  } else if (panel && panel.style.display === 'flex') {
-    copilotOpen = false;
-    panel.style.display = 'none';
+  if (enteringAsk) {
+    renderAskContext();
+    window.posthog && posthog.capture('opened_copilot');
   }
 
   renderHeader();
@@ -3005,40 +2984,14 @@ async function init() {
 //  Build 5: Connection Copilot Integration
 // ===========================================================================
 
-let copilotMessages = [];
-let copilotOpen = false;
-
 function initCopilot() {
-  const fab = document.getElementById('copilot-btn');
-  const panel = document.getElementById('copilot-panel');
-  const closeBtn = document.getElementById('copilot-close-btn');
-  const sendBtn = document.getElementById('copilot-send-btn');
-  const input = document.getElementById('copilot-input');
-  const messagesContainer = document.getElementById('copilot-messages');
-  const suggestionsContainer = document.getElementById('copilot-suggestions');
+  const form = el('ask-form');
+  const input = el('copilot-input');
+  const suggestionsContainer = el('copilot-suggestions');
 
-  if (!fab || !panel || !closeBtn || !sendBtn || !input) {
-    console.warn('[Copilot] Missing UI elements, skipping initialization');
-    return;
-  }
-
-  // Toggle panel. Routed through switchTab() (Build 5 Phase 2) so the
-  // bottom-nav's "Ask" tab stays correctly highlighted/un-highlighted
-  // regardless of which entry point (FAB or nav tab) opened the chat --
-  // there is only ever one open/closed state, never duplicate widgets.
-  fab.addEventListener('click', () => {
-    if (copilotOpen) {
-      switchTab('today');
-    } else {
-      switchTab('ask');
-      input.focus();
-    }
-  });
-
-  closeBtn.addEventListener('click', () => {
-    switchTab('today');
-    copilotOpen = false;
-    panel.style.display = 'none';
+  el('ask-setup').addEventListener('click', () => {
+    switchTab('commutes');
+    el('navCommutesBtn').focus();
   });
 
   // Send message
@@ -3072,47 +3025,89 @@ function initCopilot() {
       legBoarded
     });
 
-    // Add assistant response
-    setTimeout(() => {
-      addMessage('assistant', response.text, response.card);
-      updateSuggestions(response.suggestions || []);
-    }, 300);
+    addMessage('assistant', response.text, response.card);
+    updateSuggestions(response.suggestions || []);
+    const conversation = el('ask-scroll');
+    conversation.scrollTop = conversation.scrollHeight;
 
     window.posthog && posthog.capture('copilot_message_sent', { intent: parsed.intent });
   };
 
-  sendBtn.addEventListener('click', sendMessage);
-  input.addEventListener('keypress', e => {
-    if (e.key === 'Enter') sendMessage();
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    sendMessage();
   });
 
   // Suggestion clicks
   suggestionsContainer.addEventListener('click', e => {
     if (e.target.classList.contains('copilot-suggestion')) {
       input.value = e.target.textContent;
+      if (document.activeElement === e.target) el('ask-scroll').focus({ preventScroll: true });
       sendMessage();
     }
   });
 }
 
-function showWelcomeMessage() {
-  if (copilotMessages.length > 0) return; // Only show once per session
+function askJourneyContext(commute, index, now) {
+  if (!commute?.legs?.length) {
+    return { text: 'Add or select a commute in Commutes to get help with your trip.', suggestions: [], needsSetup: true };
+  }
+  const legIndex = Math.min(index, commute.legs.length - 1);
+  const leg = commute.legs[legIndex];
+  const info = ScheduleService.describeService(leg.serviceId);
+  const weekday = now.getDay() >= 1 && now.getDay() <= 5;
+  const suggestions = weekday ? ['I missed my train'] : [];
+  // Only offer the operator-specific prompt when it identifies one leg.
+  if (weekday && commute.legs.length > 1 &&
+      commute.legs.filter(l => ScheduleService.describeService(l.serviceId)?.operatorId === 'PATH').length === 1) {
+    suggestions.push('I missed the PATH');
+  }
 
-  const suggestions = [
-    "Can I make my connection?",
-    "What time will I arrive?",
-    "I missed my train"
-  ];
+  const status = info ? legStatus(leg, now) : 'UNAVAILABLE';
+  const selection = status === 'UNAVAILABLE' || status === 'LOADING' ? null : selectLegDepartures(commute, legIndex, now);
+  const departure = selection?.deps[0]?.when;
+  if (!departure) {
+    const reason = status === 'LOADING' ? 'Checking the live feed.' : 'No eligible departure is available.';
+    const label = status === 'LOADING' ? status : 'UNAVAILABLE';
+    return { text: `${commute.name} · ${label}
+${reason}`, suggestions };
+  }
 
-  addMessage('assistant', "Hi! I'm your connection assistant. Ask me about your journey timing, transfers, or arrival.", null, false);
-  updateSuggestions(suggestions);
+  const dateLabel = ymd(departure) === ymd(now) ? '' : `${headerDateLabel(departure)} at `;
+  let text = `${commute.name}
+${status} · ${info.operatorShort} from ${info.originName}, ${dateLabel}${fmtClock(departure)}.`;
+  const metrics = legIndex === 0 ? calculateJourneyMetrics(commute, legIndex, now) : null;
+  const nextLeg = commute.legs[1];
+  const connection = metrics?.legs?.[1]?.dep || metrics?.secondDep;
+  if (connection && nextLeg) {
+    const nextInfo = ScheduleService.describeService(nextLeg.serviceId);
+    const nextStatus = legStatus(nextLeg, now);
+    if (nextInfo && nextStatus !== 'UNAVAILABLE' && nextStatus !== 'LOADING') {
+      const connectionDate = ymd(connection) === ymd(departure) ? '' : `${headerDateLabel(connection)} at `;
+      text += `
+${nextStatus} · ${nextInfo.operatorShort} from ${nextInfo.originName}, ${connectionDate}${fmtClock(connection)}.`;
+      if (suggestions.length < 2) suggestions.push('Can I make my connection?');
+    }
+  }
+  if (suggestions.length < 2 && metrics?.finalArr) suggestions.push('What time will I arrive?');
+  return { text, suggestions };
 }
 
-function addMessage(role, text, card = null, scroll = true) {
+let lastAskContextKey;
+function renderAskContext() {
+  const commute = activeCommute();
+  const context = askJourneyContext(commute, activeLegIndex, new Date());
+  el('ask-context').textContent = context.text;
+  el('ask-setup').hidden = !context.needsSetup;
+  const key = JSON.stringify([commute?.id, activeLegIndex]);
+  // Keep follow-up prompts for the same trip and leg.
+  if (key !== lastAskContextKey || !el('copilot-messages').firstChild) updateSuggestions(context.suggestions);
+  lastAskContextKey = key;
+}
+
+function addMessage(role, text, card = null) {
   const messagesContainer = document.getElementById('copilot-messages');
   if (!messagesContainer) return;
-
-  copilotMessages.push({ role, text, card });
 
   const messageDiv = document.createElement('div');
   messageDiv.className = `copilot-message ${role}`;
@@ -3138,10 +3133,6 @@ function addMessage(role, text, card = null, scroll = true) {
   }
 
   messagesContainer.appendChild(messageDiv);
-
-  if (scroll) {
-    messagesContainer.scrollTop = messagesContainer.scrollHeight;
-  }
 }
 
 function renderCard(card) {
@@ -3290,10 +3281,11 @@ function updateSuggestions(suggestions) {
   const suggestionsContainer = document.getElementById('copilot-suggestions');
   if (!suggestionsContainer) return;
 
-  suggestionsContainer.innerHTML = '';
+  suggestionsContainer.textContent = '';
 
   suggestions.forEach(text => {
     const chip = document.createElement('button');
+    chip.type = 'button';
     chip.className = 'copilot-suggestion';
     chip.textContent = text;
     suggestionsContainer.appendChild(chip);

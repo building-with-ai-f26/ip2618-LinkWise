@@ -245,7 +245,7 @@ console.log('\nAsk rendering and analytics privacy');
   const prompt = `What time will I arrive? ${markup} **literal**`;
   const input = sb.document.getElementById('copilot-input');
   input.value = prompt;
-  sb.document.getElementById('copilot-send-btn').handlers.click();
+  sb.document.getElementById('ask-form').handlers.submit({ preventDefault() {} });
   const messages = sb.document.getElementById('copilot-messages');
   const userBubble = messages.children[0].children[0];
   check('sending a prompt renders markup and stars as literal text',
@@ -266,10 +266,10 @@ console.log('\nAsk rendering and analytics privacy');
   const html = fs.readFileSync(path.join(root, 'docs/app/index.html'), 'utf8');
   const masks = html.match(/maskTextSelector:\s*'([^']+)'/)?.[1].split(',').map(selector => selector.trim()) || [];
   check('replay masking covers the full message and suggestion containers for every sender',
-    masks.includes('#copilot-messages') && masks.includes('#copilot-suggestions') &&
+    masks.includes('#ask-context') && masks.includes('#copilot-messages') && masks.includes('#copilot-suggestions') &&
     html.includes('id="copilot-messages"') && html.includes('id="copilot-suggestions"'));
   check('Ask panel opts out of interaction autocapture and copied text is disabled',
-    /id="copilot-panel"[^>]*class="[^"]*\bph-no-autocapture\b/.test(html) &&
+    /<section[^>]*\bph-no-autocapture\b[^>]*id="view-ask"/.test(html) &&
     /capture_copied_text:\s*false/.test(html));
   check('replay input masking remains enabled', /maskAllInputs:\s*true/.test(html));
 }
