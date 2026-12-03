@@ -134,6 +134,7 @@
       padding-bottom: env(safe-area-inset-bottom, 0px);
       box-shadow: 0 -2px 8px rgba(0,0,0,0.04);
     }
+    .bottom-nav[hidden] { display: none; }
     .nav-tab {
       flex: 1 1 0;
       display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -346,10 +347,8 @@
     /* Weekly schedule rows */
     .cx-week-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border); }
     .cx-week-row:last-child { border-bottom: none; }
-    .cx-week-day { font-size: 15px; font-weight: 700; color: var(--text); width: 42px; flex: none; }
-    .cx-week-day.off { color: var(--muted); font-weight: 600; }
+    .cx-week-day { font-size: 15px; font-weight: 700; color: var(--text); min-width: 76px; flex: none; }
     .cx-week-times { font-size: 14.5px; color: var(--text); flex: 1 1 auto; }
-    .cx-week-times.off { color: var(--muted); }
     .cx-week-check { width: 26px; height: 26px; flex: none; accent-color: var(--brand); cursor: pointer; }
     /* Preferences */
     .cx-pref-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--border); }
@@ -681,6 +680,11 @@
     }
 
     .ask-controls { flex: none; padding: 8px 16px 12px; }
+    .ask-ai-options { margin-bottom: 8px; }
+    .ask-ai-options label { display: flex; align-items: center; gap: 8px; min-height: 44px; width: fit-content; }
+    .ask-ai-options input { accent-color: var(--brand); }
+    .ask-ai-note, .copilot-ai-label { color: var(--muted); font-size: 13px; }
+    .ask-ai-note { margin: 0; }
     .copilot-suggestions {
       display: flex;
       flex-wrap: wrap;
@@ -764,6 +768,10 @@
       <div class="copilot-messages" id="copilot-messages" role="log" aria-label="Messages"></div>
     </div>
     <div class="ask-controls">
+      <div class="ask-ai-options" id="ask-ai-options" hidden>
+        <label><input id="ask-ai-toggle" type="checkbox" aria-describedby="ask-ai-note" autocomplete="off" /> AI interpretation</label>
+        <p class="ask-ai-note" id="ask-ai-note">Eligible questions go to OpenRouter. Train times are calculated locally.</p>
+      </div>
       <div class="copilot-suggestions" id="copilot-suggestions" role="group" aria-label="Suggested questions"></div>
       <form class="copilot-input-container" id="ask-form">
         <input type="text" id="copilot-input" class="copilot-input" aria-label="Question about your commute"
@@ -779,7 +787,7 @@
   </section>
 
   <!-- Build 5 Phase 2: bottom tab navigation. -->
-  <nav class="bottom-nav" role="tablist" aria-label="Main navigation">
+  <nav id="mainNav" class="bottom-nav" role="tablist" aria-label="Main navigation">
     <button class="nav-tab" id="navTodayBtn" role="tab" aria-selected="true" aria-controls="view-today">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
       Today
@@ -820,6 +828,6 @@
   </div>
 
   <script src="connection_copilot.js"></script>
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

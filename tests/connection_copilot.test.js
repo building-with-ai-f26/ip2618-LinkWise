@@ -431,6 +431,7 @@ console.log('\nZero-Minute Transfer Is Not Treated As Missing Data:');
   });
   const r = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, new Date(), depsZero);
   check('A 0-minute transfer still returns a real answer, not missing data', r.card !== null && r.card.transferMin === 0);
+  check('A 0-minute transfer is below the feasibility minimum', r.card?.feasibility === 'Not feasible');
   check('Does not claim data is incomplete', !r.text.toLowerCase().includes("don't have complete"));
 }
 

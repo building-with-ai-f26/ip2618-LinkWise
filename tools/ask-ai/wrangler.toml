@@ -1,0 +1,29 @@
+name = "linkwise-ask-private"
+main = "worker.mjs"
+compatibility_date = "2026-12-02"
+workers_dev = false
+preview_urls = false
+
+[dev]
+ip = "127.0.0.1"
+port = 8787
+
+[observability]
+enabled = false
+
+[vars]
+ASK_AI_ENABLED = "0"
+ASK_AI_EVALUATION = "0"
+ASK_AI_DIAGNOSTIC = "0"
+ASK_MODEL = "deepseek"
+
+[secrets]
+required = ["OPENROUTER_API_KEY"]
+
+[[durable_objects.bindings]]
+name = "ASK_BUDGET"
+class_name = "AskBudget"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AskBudget"]

@@ -205,7 +205,7 @@ function inferMissedLegByProximity(commute, now, deps) {
  * Returns { commute, legIndex, confidence, departure, reason, alternatives }
  * or null if no commute can be resolved at all.
  */
-function resolveMissedTrainContext(now, deps, explicitCommute, rawText) {
+function resolveMissedTrainContext(now, deps, explicitCommute, rawText, requestedLeg) {
   let commute = explicitCommute || null;
   
   if (!commute) {
@@ -219,6 +219,16 @@ function resolveMissedTrainContext(now, deps, explicitCommute, rawText) {
   
   if (!commute || !commute.legs || commute.legs.length === 0) return null;
   
+  // The private classifier may select an explicit ordinal that the browser
+  // has confirmed appears in the question and indexes the active commute.
+  if (explicitCommute && Number.isInteger(requestedLeg) && commute.legs[requestedLeg]) {
+    return {
+      commute, legIndex: requestedLeg, confidence: 'high',
+      departure: getLegScheduledDeparture(commute, requestedLeg, now, deps),
+      reason: 'explicit-leg-reference'
+    };
+  }
+
   // Single-leg commutes are always unambiguous regardless of signal priority.
   if (commute.legs.length === 1) {
     return {
@@ -407,7 +417,7 @@ function generateResponse(parsed, commute, now, deps) {
     case 'missed_train':
       // This intent can resolve commute from context, and can use the
       // rider's exact wording to resolve which leg ("I missed my PATH").
-      return handleMissedTrain(commute, now, deps, parsed.rawText);
+      return handleMissedTrain(commute, now, deps, parsed.rawText, parsed.explicitLegIndex);
     
     case 'next_commute':
       // Reuses the SAME suggestCommuteId/commutePlan the dashboard uses --
@@ -537,7 +547,7 @@ function handleNextCommute(commute, now, deps) {
     name: picked.name,
     boardAt: boardTime,
     dayLabel: plan.isToday ? 'Today' : dayNames[plan.date.getDay()],
-    dataSource: getDataSourceLabel(picked, deps, [0])
+    dataSource: getDataSourceLabel(picked, deps, [0], now)
   };
   
   return {
@@ -586,7 +596,7 @@ function handleTransferFeasibility(commute, now, deps) {
   // transfer isn't mistaken for missing data.
   if (metrics.transferMin == null || !metrics.transferStation) {
     return {
-      text: describeMissingTransferData(commute, metrics, deps),
+      text: describeMissingTransferData(commute, metrics, deps, now),
       card: null,
       suggestions: ["What time will I arrive?", "Help"]
     };
@@ -607,8 +617,8 @@ function handleTransferFeasibility(commute, now, deps) {
     feasibility = "Yes, but tight";
     explanation = `You have **${transferMin} minutes** to transfer at **${station}**. That's tight but feasible if you're familiar with the station.`;
   } else if (transferMin >= 0) {
-    feasibility = "Very tight";
-    explanation = `You have only **${transferMin} minutes** to transfer at **${station}**. That's very tight — below the recommended minimum, you'd need to rush and know exactly where to go.`;
+    feasibility = "Not feasible";
+    explanation = `You have only **${transferMin} minutes** to transfer at **${station}**. That is below LinkWise's minimum transfer time.`;
   } else {
     feasibility = "Not feasible";
     explanation = `The timing shows **${Math.abs(transferMin)} minutes late** for your connection at **${station}**. This connection isn't feasible with the current schedule.`;
@@ -624,7 +634,7 @@ function handleTransferFeasibility(commute, now, deps) {
     departAt: metrics.secondDep ? formatTime(metrics.secondDep) : null,
     transferMin: transferMin,
     feasibility: feasibility,
-    dataSource: getDataSourceLabel(commute, deps, [0, 1])
+    dataSource: getDataSourceLabel(commute, deps, [0, 1], now)
   };
   
   return {
@@ -644,7 +654,7 @@ function handleTransferFeasibility(commute, now, deps) {
  *   detect explicit leg references ("I missed my PATH") and corrections
  *   ("Actually, I missed my PATH").
  */
-function handleMissedTrain(commute, now, deps, rawText) {
+function handleMissedTrain(commute, now, deps, rawText, requestedLeg) {
   const { ScheduleService, calculateJourneyMetrics, getSavedCommutes } = deps;
   
   // Product scope: automatic inference covers Monday-Friday journeys only.
@@ -658,7 +668,7 @@ function handleMissedTrain(commute, now, deps, rawText) {
     };
   }
   
-  const resolvedContext = resolveMissedTrainContext(now, deps, commute, rawText);
+  const resolvedContext = resolveMissedTrainContext(now, deps, commute, rawText, requestedLeg);
   
   if (!resolvedContext) {
     const allCommutes = getSavedCommutes ? getSavedCommutes() : [];
@@ -751,7 +761,7 @@ function handleMissedTrain(commute, now, deps, rawText) {
   const departures = ScheduleService.upcomingDepartures(serviceId, searchAfter, { lookaheadDays: 2 });
   
   if (!departures || departures.length === 0) {
-    const status = getDataSourceLabel(commute, deps, [legIndex]);
+    const status = getDataSourceLabel(commute, deps, [legIndex], now);
     const opName = resolvedServiceInfo.operatorName || 'this route';
     let reasonText;
     if (status === 'UNAVAILABLE') {
@@ -848,48 +858,25 @@ function handleMissedTrain(commute, now, deps, rawText) {
     originalArrival = originalMetrics.finalArr;
   }
   
-  const nextLegIndex = legIndex + 1;
-  if (nextLegIndex < commute.legs.length) {
-    // There IS a downstream leg after the one just found -- recompute the
-    // connection using THAT leg (legIndex + 1), never a hardcoded legs[1].
-    if (nextTrain.arr) {
-      const downstreamLeg = commute.legs[nextLegIndex];
-      // Use onwardDepartures (transfer-aware, enforces the real minimum
-      // transfer buffer), NOT plain upcomingDepartures anchored exactly at
-      // the arrival instant -- found via real-schedule GATE 1 validation:
-      // a PATH train arriving Hoboken at 5:27 PM and an HBLR ALSO departing
-      // Hoboken at 5:27 PM is a zero-minute transfer, not a real, makeable
-      // connection. onwardDepartures defaults to the same
-      // MIN_TRANSFER_BUFFER_MIN already enforced everywhere else in the
-      // app (e.g. calculateJourneyMetrics), so this can never again
-      // "reuse a connection that departs too early."
-      const connectingDeps = ScheduleService.onwardDepartures(downstreamLeg.serviceId, nextTrain.arr, { lookaheadDays: 1 });
-      if (connectingDeps && connectingDeps.length > 0) {
-        const connecting = connectingDeps[0];
-        if (connecting.arr) {
-          updatedArrival = connecting.arr;
-          if (originalArrival) {
-            arrivalDelay = Math.round((updatedArrival - originalArrival) / 60000);
-          }
-        }
-      }
-    } else {
-      // The found leg has no modeled arrival time (MOCK) -- honestly say so
-      // instead of silently omitting the downstream recompute.
-      const legStatusNow = getDataSourceLabel(commute, deps, [legIndex]);
-      if (legStatusNow === 'MOCK') {
-        downstreamDataNote = `I can't recompute your downstream connection because ${serviceInfo.operatorName || 'this leg'} uses illustrative MOCK data, which has no modeled arrival time.`;
-      }
-    }
-  } else if (nextTrain.arr) {
-    // legIndex IS the last leg -- the next train's own arrival IS the new
-    // final arrival. There is no further leg to search.
-    updatedArrival = nextTrain.arr;
-    if (originalArrival) {
-      arrivalDelay = Math.round((updatedArrival - originalArrival) / 60000);
-    }
+  // Rebuild the remaining route from actual trip arrivals. A missing
+  // arrival or onward departure breaks the chain to the final stop.
+  let stationArrival = nextTrain.arr;
+  for (let i = legIndex + 1; i < commute.legs.length && stationArrival; i++) {
+    const [connection] = ScheduleService.onwardDepartures(commute.legs[i].serviceId, stationArrival, { lookaheadDays: 1 });
+    stationArrival = connection?.arr;
   }
-  
+  if (stationArrival) {
+    const walk = commute.scheduleMode === 'arrive_by' && Number.isFinite(commute.walkMinutes) && commute.walkMinutes > 0
+      ? commute.walkMinutes : 0;
+    updatedArrival = new Date(stationArrival.getTime() + walk * 60000);
+    if (originalArrival) arrivalDelay = Math.round((updatedArrival - originalArrival) / 60000);
+  } else if (legIndex < commute.legs.length - 1) {
+    const status = getDataSourceLabel(commute, deps, [legIndex], now);
+    downstreamDataNote = !nextTrain.arr && status === 'MOCK'
+      ? `I can't recompute your downstream connection because ${serviceInfo.operatorName || 'this leg'} uses illustrative MOCK data, which has no modeled arrival time.`
+      : "I can't calculate your updated final arrival from the available connection timing.";
+  }
+
   // Build arrival explanation with BOTH departure and arrival delays when they differ
   if (updatedArrival && arrivalDelay !== null && originalArrival) {
     const originalArrivalStr = formatTime(originalArrival);
@@ -929,8 +916,8 @@ function handleMissedTrain(commute, now, deps, rawText) {
     originalArrival: originalArrival ? formatTime(originalArrival) : null,
     updatedArrival: updatedArrival ? formatTime(updatedArrival) : null,
     arrivalDelay: arrivalDelay,
-    // Priority 4: dataSource reflects the ACTUAL leg being discussed.
-    dataSource: getDataSourceLabel(commute, deps, [legIndex])
+    dataSource: getDataSourceLabel(commute, deps, updatedArrival
+      ? commute.legs.map((_, i) => i).slice(originalArrival ? 0 : legIndex) : [legIndex], now)
   };
   
   // Build correction suggestions for multi-leg
@@ -1026,7 +1013,7 @@ function handleArrivalTime(commute, now, deps) {
     stationOnly: !!metrics.arrivalIsStationOnly,
     totalMin: totalMin,
     departAt: metrics.firstDep ? formatTime(metrics.firstDep) : null,
-    dataSource: getDataSourceLabel(commute, deps, allLegIndices)
+    dataSource: getDataSourceLabel(commute, deps, allLegIndices, now)
   };
   
   return {
@@ -1072,7 +1059,7 @@ function handleTransferBuffer(commute, now, deps) {
   
   if (metrics.transferMin == null || !metrics.transferStation) {
     return {
-      text: describeMissingTransferData(commute, metrics, deps),
+      text: describeMissingTransferData(commute, metrics, deps, now),
       card: null,
       suggestions: ["Help"]
     };
@@ -1085,7 +1072,7 @@ function handleTransferBuffer(commute, now, deps) {
   
   // Reuse the SAME comfortable/tight flags the dashboard reads, instead of
   // re-deriving thresholds independently.
-  const feasibility = metrics.comfortable ? "Comfortable" : (metrics.tight ? "Tight" : (transferMin >= 0 ? "Very tight" : "Not feasible"));
+  const feasibility = metrics.comfortable ? "Comfortable" : (metrics.tight ? "Tight" : "Not feasible");
   
   const card = {
     type: 'transfer',
@@ -1094,7 +1081,7 @@ function handleTransferBuffer(commute, now, deps) {
     departAt: metrics.secondDep ? formatTime(metrics.secondDep) : null,
     transferMin: transferMin,
     feasibility: feasibility,
-    dataSource: getDataSourceLabel(commute, deps, [0, 1])
+    dataSource: getDataSourceLabel(commute, deps, [0, 1], now)
   };
   
   return {
@@ -1180,12 +1167,11 @@ function worstStatus(statuses) {
  * @param {number[]} [legIndices] - which leg(s) this response concerns.
  *   Defaults to [0] for backward compatibility / commute-level contexts.
  */
-function getDataSourceLabel(commute, deps, legIndices) {
+function getDataSourceLabel(commute, deps, legIndices, now = new Date()) {
   if (!commute || !commute.legs || !commute.legs.length) return 'UNKNOWN';
   
   const { legStatus } = deps;
   const indices = Array.isArray(legIndices) && legIndices.length ? legIndices : [0];
-  const now = new Date();
   const statuses = indices
     .map(i => commute.legs[i])
     .filter(Boolean)
@@ -1205,9 +1191,8 @@ function getDataSourceLabel(commute, deps, legIndices) {
  * an update" when the real reason is that the data was never modeled
  * (Priority 3).
  */
-function describeMissingTransferData(commute, metrics, deps) {
+function describeMissingTransferData(commute, metrics, deps, now) {
   const { legStatus, ScheduleService } = deps;
-  const now = new Date();
   const leg0 = commute.legs[0], leg1 = commute.legs[1];
   const leg0Status = legStatus ? legStatus(leg0, now) : 'UNKNOWN';
   const leg1Status = leg1 && legStatus ? legStatus(leg1, now) : 'UNKNOWN';

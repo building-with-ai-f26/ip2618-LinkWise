@@ -398,6 +398,60 @@ console.log('\nTest 9: Second-Leg Departure Is Chronologically Valid (Tuesday MV
     metrics && metrics.transferMin != null && metrics.transferMin >= 0);
 }
 
+console.log('\nTest 10: Arrive-by transfer and missed-train answers use the same synthetic timetable');
+{
+  // Synthetic timing for this regression, independent of any local GTFS files.
+  const doc = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/scheduled_corridor.synthetic.json'), 'utf8'));
+  const [inbound, onward] = doc.services;
+  inbound.trips = [{ cal: 'wk', depMin: 488, arrMin: 500 }, { cal: 'wk', depMin: 504, arrMin: 516 }];
+  onward.trips = [{ cal: 'wk', depMin: 505, arrMin: 525 }, { cal: 'wk', depMin: 520, arrMin: 536 }];
+  ScheduleService.addScheduledDoc(doc);
+  const now = new Date(2025, 0, 14, 8, 7);
+  const commute = {
+    id: 'synthetic-transfer-regression', name: 'Synthetic transfer',
+    scheduleMode: 'arrive_by', arrivalGoal: '08:45', arrivalBuffer: 0, walkMinutes: 0,
+    recurringDays: [2], legs: doc.services.map(service => ({ serviceId: service.id, preferredTime: 'next' }))
+  };
+  const deps = { ...copilotDeps, activeCommuteId: commute.id, getSavedCommutes: () => [commute] };
+  const answer = (question, journey = commute) => generateResponse(parseIntent(question), journey, now, deps);
+  const metrics = calculateJourneyMetrics(commute, 0, now);
+  check('The original itinerary boards HBLR at 8:08 and reaches Hoboken at 8:20',
+    metrics?.firstDep.getHours() === 8 && metrics.firstDep.getMinutes() === 8 && metrics.firstArr?.getMinutes() === 20);
+  check('The missed-train answer uses the original arrival and replans the replacement using published trip arrivals',
+    (() => {
+      const card = answer('I missed my train').card;
+      return card?.nextDepartAt === '8:24 AM' && card.originalArrival === '8:45 AM' &&
+        card.updatedArrival === '8:56 AM' && card.dataSource === 'SCHEDULED';
+    })());
+  for (const question of ['Can I make my connection?', 'How long do I have to transfer?']) {
+    const { card } = answer(question);
+    check(`${parseIntent(question).intent} reports the planned 8:20–8:25 transfer from the same metrics`,
+      card?.station === 'Hoboken Terminal' && card.arriveAt === '8:20 AM' &&
+      card.departAt === '8:25 AM' && card.transferMin === 5 && card.dataSource === 'SCHEDULED');
+  }
+  const walkingCommute = { ...commute, arrivalGoal: '08:48', walkMinutes: 3 };
+  const walkingCard = answer('I missed my train', walkingCommute).card;
+  check('Original and updated destination arrivals both include the saved walk',
+    walkingCard?.originalArrival === '8:48 AM' && walkingCard.updatedArrival === '8:59 AM' && walkingCard.arrivalDelay === 11);
+
+  inbound.trips[1].arrMin = null;
+  const incompleteRecovery = answer('I missed my train');
+  check('No updated final arrival is shown when the replacement HBLR arrival is missing',
+    incompleteRecovery.card?.nextDepartAt === '8:24 AM' && incompleteRecovery.card.updatedArrival === null);
+  const fixed = { ...commute, scheduleMode: 'fixed',
+    legs: [{ ...commute.legs[0], preferredTime: '08:08' }, commute.legs[1]] };
+  onward.trips[0].arrMin = null;
+  check('A feasible transfer can still be shown when only the final station arrival is missing',
+    answer('Can I make my connection?', fixed).card?.transferMin === 5 && answer('What time will I arrive?', fixed).card === null);
+  onward.calendars.wk.end = '20250114';
+  onward.trips = [{ cal: 'wk', depMin: 502, arrMin: 525 }];
+  check('A departure before the minimum transfer is never substituted as the connecting leg',
+    answer('Can I make my connection?', fixed).card === null && answer('What time will I arrive?', fixed).card === null);
+  inbound.trips[0].arrMin = null;
+  check('Missing Hoboken arrival yields neither transfer window nor final arrival',
+    answer('How long do I have to transfer?', fixed).card === null && answer('What time will I arrive?', fixed).card === null);
+}
+
 console.log('\n============================================================');
 console.log(`Total: ${testsPassed + testsFailed} tests | ${testsPassed} passed | ${testsFailed} failed`);
 console.log('============================================================\n');

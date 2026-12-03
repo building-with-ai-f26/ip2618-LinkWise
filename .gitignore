@@ -45,3 +45,8 @@ TODAY.png
 COMMUTES.png
 ASKS.png
 /design-mockups/
+
+# Private Ask Worker development secrets and local quota state
+.dev.vars
+.dev.vars.*
+.wrangler/

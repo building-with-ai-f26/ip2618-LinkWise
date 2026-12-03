@@ -107,12 +107,12 @@ console.log('\ndescribeService — display fields');
 
 console.log('\nsuggestCommuteId — day/time relevance');
 {
-  // Build 4: Personal samples removed. The only seeded sample is live_api_demo.
-  // suggestCommuteId reads module-level `commutes`; it was seeded during boot.
+  // The public demo timetable is loaded alongside the MTA sample.
+  // The seeded MTA example opens only from the separate technical demo entry.
   const morningId = suggestCommuteId(wed(7, 30)); // morning window
-  check('morning time suggests "live_api_demo" (only sample)', morningId === 'live_api_demo', morningId);
+  check('morning does not suggest the MTA technical demo', morningId === 'demo_arrive_by_flagship', morningId);
   const eveningId = suggestCommuteId(wed(17, 0)); // evening window
-  check('evening time suggests "live_api_demo" (only sample)', eveningId === 'live_api_demo', eveningId);
+  check('evening does not suggest the MTA technical demo', eveningId === 'demo_arrive_by_flagship', eveningId);
 }
 
 // ---------------------------------------------------------------------------

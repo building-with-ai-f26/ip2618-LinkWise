@@ -420,6 +420,74 @@ console.log('\nScenario 15: Editing paired preferences and keeping a surviving e
     editor.__getTripDraft().morningLegs.length === 0 && editor.__getTripDraft().departAfter === '18:16');
 }
 
+console.log('Weekly summary preserves separate recurrence and groups matching consecutive days');
+{
+  const morning = { id: 'fixture-morning-summary', roundTripId: 'summary', tripDirection: 'morning',
+    name: 'Synthetic week', scheduleMode: 'arrive_by', arrivalGoal: '09:00', arrivalBuffer: 12,
+    recurringDays: [1, 2, 3, 4], legs: [{ serviceId: 'hblr_port_imperial_to_hblr_hoboken' }] };
+  const evening = { id: 'fixture-evening-summary', roundTripId: 'summary', tripDirection: 'evening',
+    name: 'Synthetic week', scheduleMode: 'next_available', departAfter: '17:00', arrivalBuffer: 30,
+    recurringDays: [3, 4, 5], legs: [{ serviceId: 'hblr_hoboken_to_hblr_port_imperial' }] };
+  sb.__setCommutes([morning, evening]);
+  const summary = vm.runInContext('weeklyScheduleRowsHtml(roundTripsOf(commutes)[0])', sb);
+  check('consecutive matching days group, and individual direction changes split groups',
+    /Mon–Tue<.*Morning: Arrive by/.test(summary) && /Wed–Thu<.*Morning: Arrive by.*Evening: Leave at or after/.test(summary) &&
+    /Fri<.*Evening: Leave at or after/.test(summary));
+  check('inactive weekend days disappear', !/Sat|Sun|No commute/.test(summary));
+  const prefs = vm.runInContext('preferencesRowsHtml(roundTripsOf(commutes)[0])', sb);
+  check('only the arrive-by direction displays its arrival buffer',
+    prefs.includes('Morning arrive-early buffer') && prefs.includes('12 min') && !prefs.includes('30 min'));
+  const before = JSON.stringify(sb.__getCommutes());
+  sb.__openSetup(sb.__roundTripsOf([morning, evening])[0]);
+  const editor = fakeElements.sheetBody.innerHTML;
+  check('Edit retains seven day toggles and explains earliest departure and transfer time',
+    (editor.match(/data-day=/g) || []).length === 7 && editor.includes('Earliest evening departure') &&
+    editor.includes('at least 4 minutes') && editor.includes('arrive-by targets'));
+  sb.__saveSetup();
+  check('unrelated save preserves each recurrence, preference and the link', JSON.stringify(sb.__getCommutes()) === before);
+  const bufferedMorning = sb.__commutePlan(morning, tue(7, 0));
+  const unbufferedMorning = sb.__commutePlan({ ...morning, arrivalBuffer: 0 }, tue(7, 0));
+  check('an arrive-early buffer moves the arrival deadline by the stored minutes',
+    bufferedMorning.plan?.deadlineFinal && unbufferedMorning.plan?.deadlineFinal - bufferedMorning.plan.deadlineFinal === 12 * 60000);
+  check('evening departure does not change with an arrival buffer',
+    sb.__commutePlan(evening, tue(16, 0)).board?.getTime() ===
+    sb.__commutePlan({ ...evening, arrivalBuffer: 0 }, tue(16, 0)).board?.getTime() &&
+    sb.__commutePlan(evening, tue(16, 0)).feasible);
+  const legacy = { ...morning, recurringDays: undefined, roundTripId: undefined };
+  sb.__setCommutes([legacy]);
+  check('legacy unspecified recurrence displays all days, matching the planner',
+    vm.runInContext('weeklyScheduleRowsHtml(roundTripsOf(commutes)[0])', sb).includes('Mon–Sun'));
+  sb.__openSetup(sb.__roundTripsOf([legacy])[0]);
+  sb.__saveSetup();
+  check('opening and saving a legacy daily commute does not add a recurrence field',
+    !JSON.parse(JSON.stringify(sb.__getCommutes()[0])).recurringDays);
+}
+
+console.log('MTA technical demo stays separate and requires a fresh timestamp');
+{
+  sb.__setCommutes([]);
+  const storageBefore = JSON.stringify(sb.__getCommutes());
+  check('ordinary Today does not select the MTA demo', sb.__suggestCommuteId(new Date()) !== 'live_api_demo');
+  check('normal service picker omits MTA but retains an existing saved MTA selection',
+    vm.runInContext("!serviceOptions('').includes('mta_times_sq_1_downtown') && serviceOptions('mta_times_sq_1_downtown').includes('selected')", sb));
+  vm.runInContext("mtaTechnicalDemo = mtaDemoForLocation('#explore-mta'); renderDashboard(); initAppShell();", sb);
+  check('technical link opens an isolated Today view even without saved commutes',
+    sb.__activeCommute()?.id === 'live_api_demo' && fakeElements.mainNav.hidden &&
+    fakeElements.dashboard.innerHTML.includes('MTA feed technical demo'));
+  check('the demo does not add a saved commute', JSON.stringify(sb.__getCommutes()) === storageBefore);
+  const leg = sb.__activeCommute().legs[0];
+  const state = feedTs => {
+    sb.ScheduleService._liveCache[leg.serviceId] = { status: 'live', feedTs, departures: [] };
+    return sb.__legStatus(leg);
+  };
+  check('the MTA label requires a valid fresh feed timestamp',
+    state(undefined) === 'UNAVAILABLE' && state(Date.now() / 1000 - 3600) === 'UNAVAILABLE' &&
+    state(Date.now() / 1000) === 'LIVE');
+  const product = fs.readFileSync(path.join(root, 'docs/index.html'), 'utf8');
+  check('Explore link is on the Product Page and absent from saved Commutes',
+    product.includes('href="app/#explore-mta"') && !fakeElements.commutesScreen.innerHTML.includes('Explore live MTA'));
+}
+
 console.log('\n============================================================');
 console.log(`Total: ${pass + fail} tests | ${pass} passed | ${fail} failed`);
 console.log('============================================================\n');
