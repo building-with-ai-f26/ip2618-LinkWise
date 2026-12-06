@@ -1450,7 +1450,6 @@ function renderDashboard() {
             <span class="welcome-action-hint" id="welcomeCreateHint" aria-hidden="true">Set up your own NJ–NYC journey</span>
           </button>
         </div>
-        <a class="explore-mta-link" href="./?view=mta#explore-mta">Explore live MTA trains</a>
       </section>`;
     el('welcomeCreateBtn').addEventListener('click', beginWelcomeSetup);
     el('welcomeSampleBtn').addEventListener('click', () => startDemoCommute());

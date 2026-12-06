@@ -386,6 +386,7 @@ async function testFreshStartup() {
     vm.runInContext("ScheduleService.services.some(s => s.dataBasis === 'scheduled') && activeCommute() === null && commutes.every(isDemoCommute)", sandbox) &&
     !store.get(storageKey).includes(scheduledSample.id));
   check('Fresh local preview shows the demo before setup', /Try a demo commute.*Create my commute/s.test(fakeElements.dashboard.innerHTML));
+  check('Welcome omits the separate MTA demo link', !fakeElements.dashboard.innerHTML.includes('#explore-mta'));
 
   fakeElements.welcomeCreateBtn.click();
   check('Create opens the existing round-trip setup with no active journey',
