@@ -69,7 +69,11 @@ function makeFakeElement(id) {
     get textContent() { return content + this.children.map(child => child.textContent).join(''); },
     set textContent(value) { content = value; this.children = []; },
     value: '',
-    appendChild(child) { this.children.push(child); }, insertBefore() {},
+    appendChild(child) {
+      if (child.parentNode) child.parentNode.children = child.parentNode.children.filter(node => node !== child);
+      this.children.push(child);
+      child.parentNode = this;
+    }, insertBefore() {},
     querySelector: () => null, querySelectorAll: () => [],
     focus() {}
   };
@@ -83,14 +87,15 @@ const elementIds = [
   'sheet', 'sheetTitle', 'sheetBody', 'commutesScreen',
   'view-ask', 'ask-form', 'ask-scroll', 'ask-context', 'ask-setup', 'copilot-input',
   'copilot-messages', 'copilot-suggestions',
-  'dashboard', 'countdown', 'commutesBtn', 'exploreBtn'
+  'dashboard', 'countdown', 'commutesBtn', 'exploreBtn', 'today-ask', 'today-quick-questions',
+  'welcomeCreateBtn', 'welcomeSampleBtn', 'demoDirectionBtn', 'changeCommuteBtn'
 ];
 const fakeElements = {};
 elementIds.forEach(id => { fakeElements[id] = makeFakeElement(id); });
 
 function fakeDocument() {
   return {
-    getElementById: (id) => fakeElements[id] || makeFakeElement(id),
+    getElementById: (id) => fakeElements[id] || (id === 'ask-panel' ? null : makeFakeElement(id)),
     createElement: () => makeFakeElement('dynamic'),
     createTextNode: textContent => ({ textContent }),
     addEventListener() {},
@@ -205,12 +210,12 @@ console.log('\nTest 4: State preservation across tab switches (nothing is destro
   check('legBoarded progress survives tab switching', Array.isArray(legBoardedAfter) && legBoardedAfter.length === 1);
 }
 
-console.log('\nTest 5: First-run (no saved commute) opens Commutes/setup, not an empty Today screen');
+console.log('\nTest 5: First-run (no saved commute) opens the Today welcome');
 {
   sandbox.__setCommutes([]); // no saved commutes at all
   sandbox.__initAppShell();
-  check('No saved commutes -> lands on the Commutes tab', sandbox.__getActiveTab() === 'commutes');
-  check('No saved commutes -> view-commutes is active (setup visible)', fakeElements['view-commutes'].classList.contains('active'));
+  check('No saved commutes -> lands on Today', sandbox.__getActiveTab() === 'today');
+  check('No saved commutes -> view-today is active (welcome visible)', fakeElements['view-today'].classList.contains('active'));
 }
 
 console.log('\nTest 6: Existing saved commute compatibility -- lands on Today, not Commutes');
@@ -226,7 +231,7 @@ console.log('\nTest 7: A demo-only commute (e.g. the MTA LIVE demo) still counts
   const demoOnly = { id: 'live_api_demo', name: 'Explore Live Trains (MTA Demo)', demo: true, recurringDays: [0,1,2,3,4,5,6], legs: [{ serviceId: 'mta_times_sq_1_downtown', preferredTime: 'next' }] };
   sandbox.__setCommutes([demoOnly]);
   sandbox.__initAppShell();
-  check('Only a demo commute saved -> still treated as first-run (Commutes tab)', sandbox.__getActiveTab() === 'commutes');
+  check('Only a demo commute saved -> still treated as first-run (Today welcome)', sandbox.__getActiveTab() === 'today');
 }
 
 console.log('\nPhase 5: Ask context, responses, and transcript');
@@ -254,6 +259,7 @@ console.log('\nPhase 5: Ask context, responses, and transcript');
   check('Ask skips missed-train prompts outside the engine’s weekday scope',
     !askContext(fictionalCommute, 0, saturday).suggestions.some(prompt => /^I missed/.test(prompt)));
 
+  fakeElements['ask-panel'] = makeFakeElement('ask-panel');
   vm.runInContext('initCopilot(); activeCommuteId = null; activeLegIndex = 0; legBoarded = [];', sandbox);
   sandbox.__switchTab('ask');
   check('Ask without a selection offers setup guidance', !fakeElements['ask-setup'].hidden &&
@@ -291,14 +297,137 @@ console.log('\nPhase 5: Ask context, responses, and transcript');
     fakeElements['copilot-suggestions'].textContent === suggestionsBefore);
 }
 
-console.log('\n============================================================');
-console.log(`Total: ${testsPassed + testsFailed} tests | ${testsPassed} passed | ${testsFailed} failed`);
-console.log('============================================================\n');
+console.log('Demo Day welcome and inline Ask');
+{
+  const sunday = new Date(2026, 11, 6, 23, 50);
+  sandbox.__fixtureNow = sunday;
+  sandbox.setInterval = () => 0;
+  sandbox.clearInterval = () => {};
+  sandbox.__setCommutes([]);
+  vm.runInContext("activeCommuteId = null; addDemoRoundTripSchedule(); renderAll(); switchTab('today');", sandbox);
+  check('Today offers the demo before setup', /Try a demo commute.*Create my commute/s.test(fakeElements.dashboard.innerHTML));
+  check('Ask is hidden until a commute is active', fakeElements['ask-panel'].hidden);
+  const storageKey = vm.runInContext('COMMUTES_KEY', sandbox);
+  sandbox.localStorage.setItem(storageKey, JSON.stringify([fictionalCommute]));
+  const recordsBeforeDemo = sandbox.localStorage.getItem(storageKey);
+  fakeElements.welcomeSampleBtn.click();
+  const outbound = vm.runInContext('activeCommute()', sandbox);
+  check('Demo opens directly in Today and can resume without changing saved records',
+    sandbox.__getActiveTab() === 'today' && outbound.demo &&
+    vm.runInContext("initialCommuteId(new Date(), readStartupChoice()) === 'demo_day_outbound' && commutes.length === 0", sandbox) &&
+    sandbox.localStorage.getItem(storageKey) === recordsBeforeDemo);
+  check('Today hosts the existing Ask panel', fakeElements['ask-panel'].parentNode === fakeElements['today-ask'] && !fakeElements['ask-panel'].hidden);
 
-if (testsFailed === 0) {
-  console.log('✅ ALL APP SHELL NAVIGATION TESTS PASSED');
-  process.exit(0);
-} else {
-  console.log('❌ SOME TESTS FAILED');
-  process.exit(1);
+  messagesForDemo().textContent = '';
+  const prompts = ['I missed my train', 'Can I make my connection?', 'When will I arrive?', "What's my next option?"];
+  const chip = makeFakeElement('demo-question');
+  chip.classList.add('copilot-suggestion');
+  for (const prompt of prompts) {
+    chip.textContent = prompt;
+    const transcript = messagesForDemo();
+    const previousLength = transcript.children.length;
+    fakeElements['today-quick-questions']._listeners.click[0]({ target: chip });
+    check('Sunday demo produces a DEMO result for ' + prompt,
+      transcript.children.length === previousLength + 2 &&
+      /DEMO|simulated/.test(transcript.children.at(-1).innerHTML + transcript.children.at(-1).textContent +
+        transcript.children.at(-1).children.map(child => child.innerHTML).join(' ')));
+  }
+  const lastMessage = messagesForDemo().children.at(-1);
+  sandbox.__switchTab('ask');
+  check('Full Ask displays the identical conversation', fakeElements['ask-panel'].parentNode === fakeElements['view-ask'] &&
+    messagesForDemo().children.at(-1) === lastMessage);
+  sandbox.__switchTab('today');
+  fakeElements.demoDirectionBtn.click();
+  check('Return is the linked reverse demo route, still with a calculable arrival',
+    vm.runInContext(`activeCommute().id === 'demo_day_return' &&
+      calculateJourneyMetrics(activeCommute(), 0, new Date()).finalArr instanceof Date`, sandbox));
+  sandbox.__setCommutes([fictionalCommute]);
+  vm.runInContext('startDemoCommute()', sandbox);
+  check('Trying the demo with a saved commute leaves the record intact',
+    sandbox.localStorage.getItem(storageKey) === recordsBeforeDemo &&
+    vm.runInContext("commutes[0].id === 'cmt_fictional_shell_test'", sandbox));
+  vm.runInContext("activateCommute('cmt_fictional_shell_test')", sandbox);
+  check('An explicit saved commute selection takes precedence on return',
+    vm.runInContext("initialCommuteId(new Date(), readStartupChoice()) === 'cmt_fictional_shell_test'", sandbox));
+
+  function messagesForDemo() { return fakeElements['copilot-messages']; }
 }
+
+async function testFreshStartup() {
+  console.log('Fresh startup with and without a generated timetable');
+  const store = new Map();
+  sandbox.setTimeout = () => 0;
+  sandbox.localStorage = {
+    getItem: key => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: key => store.delete(key)
+  };
+  const scheduled = require('./fixtures/scheduled_corridor.synthetic.json');
+  const scheduledSample = {
+    ...scheduled.sampleCommutes[0],
+    id: 'generated_timetable_example'
+  };
+  delete scheduledSample.demo;
+  let withLocalSchedule = true;
+  sandbox.fetch = async url => {
+    const pathname = url.split('?')[0];
+    const doc = pathname === 'data/mock_schedule.json' ? mockSchedule :
+      pathname === 'data/demo_schedule.json' ? demoSchedule :
+      pathname === 'data/hblr_schedule.json' && withLocalSchedule
+        ? { ...scheduled, sampleCommutes: [scheduledSample] } : null;
+    return { ok: Boolean(doc), json: async () => structuredClone(doc) };
+  };
+  const boot = () => vm.runInContext('init()', sandbox);
+  const storageKey = vm.runInContext('COMMUTES_KEY', sandbox);
+
+  check('Profile starts with no browser storage', store.size === 0);
+  await boot();
+  check('Timetable is loaded, but its example is never added to a fresh profile',
+    vm.runInContext("ScheduleService.services.some(s => s.dataBasis === 'scheduled') && activeCommute() === null && commutes.every(isDemoCommute)", sandbox) &&
+    !store.get(storageKey).includes(scheduledSample.id));
+  check('Fresh local preview shows the demo before setup', /Try a demo commute.*Create my commute/s.test(fakeElements.dashboard.innerHTML));
+
+  fakeElements.welcomeCreateBtn.click();
+  check('Create opens the existing round-trip setup with no active journey',
+    fakeElements.sheet.classList.contains('open') && sandbox.__getActiveTab() === 'commutes' &&
+    vm.runInContext("tripDraft.name === '' && activeCommute() === null", sandbox));
+  await boot();
+  check('Reload returns to setup after choosing Create', fakeElements.sheet.classList.contains('open') &&
+    vm.runInContext("readStartupChoice() === 'create' && activeCommute() === null", sandbox));
+  vm.runInContext("closeRoundTripSetup(); switchTab('today')", sandbox);
+  const beforeDemo = store.get(storageKey);
+  fakeElements.welcomeSampleBtn.click();
+  check('Demo opens Today with a synthetic journey even with the local timetable available',
+    sandbox.__getActiveTab() === 'today' && vm.runInContext('activeCommute().demo', sandbox) &&
+    store.get(storageKey) === beforeDemo);
+  vm.runInContext('startDemoCommute(1)', sandbox);
+  await boot();
+  check('Reload restores the selected demo direction', vm.runInContext("activeCommute().id === 'demo_day_return'", sandbox));
+
+  store.clear();
+  withLocalSchedule = false;
+  await boot();
+  check('A fresh public profile also shows onboarding with nothing selected',
+    vm.runInContext('activeCommute() === null', sandbox) && fakeElements.dashboard.innerHTML.includes('Try a demo commute'));
+
+  store.clear();
+  withLocalSchedule = true;
+  store.set(storageKey, JSON.stringify([scheduledSample, fictionalCommute]));
+  await boot();
+  check('An existing scheduled journey and saved commute both survive startup',
+    vm.runInContext("commutes.some(c => c.id === 'generated_timetable_example') && commutes.some(c => c.id === 'cmt_fictional_shell_test')", sandbox));
+  vm.runInContext("activateCommute('cmt_fictional_shell_test')", sandbox);
+  await boot();
+  check('Reload restores the previous explicitly selected saved commute',
+    vm.runInContext("activeCommute().id === 'cmt_fictional_shell_test'", sandbox));
+}
+
+testFreshStartup().then(() => {
+  console.log('\n============================================================');
+  console.log(`Total: ${testsPassed + testsFailed} tests | ${testsPassed} passed | ${testsFailed} failed`);
+  console.log('============================================================\n');
+  process.exitCode = testsFailed ? 1 : 0;
+}).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

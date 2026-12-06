@@ -305,6 +305,7 @@ const INTENT_PATTERNS = {
     /i meant (the |my )?[\w\s-]*(train|light rail|path|hblr)/i,
     /what('s| is) (the )?next (train|light rail)/i,
     /when('s| is) (the )?next (train|departure)/i,
+    /^what['’]s my next option\??$/i,
     /alternative/i
   ],
   
@@ -660,7 +661,7 @@ function handleMissedTrain(commute, now, deps, rawText, requestedLeg) {
   // Product scope: automatic inference covers Monday-Friday journeys only.
   // (Previously saved/viewable weekend commutes are unaffected — this gate
   // only limits the copilot's automatic inference, not commute storage.)
-  if (!isWeekday(now)) {
+  if (!isWeekday(now) && commute?.roundTripId !== 'demo_day_round_trip') {
     return {
       text: "Automatic commute assistance currently supports Monday–Friday journeys.",
       card: null,

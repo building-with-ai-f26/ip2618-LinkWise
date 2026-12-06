@@ -37,7 +37,7 @@
           // kind of user-entered commute/destination data as .cmx-name did
           // in the old drawer. The Ask containers cover all message roles,
           // response cards, and suggested questions.
-          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label, .cx-name, .cx-route-text, .cx-route-sub, #ask-context, #copilot-messages, #copilot-suggestions'
+          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label, .cx-name, .cx-ambiguous-note, .cx-route-text, .cx-route-sub, #ask-context, #copilot-messages, #copilot-suggestions, #today-quick-questions'
         }
       });
       // Tester privacy notice + “Decline recording” control.
@@ -509,15 +509,18 @@
     .welcome {
       max-width: 480px; margin: 0 auto; padding: 32px 20px; text-align: center;
     }
-    .welcome h1 {
+    .welcome-brand { margin: 0 0 8px; color: var(--brand); font-weight: 800; }
+    .welcome h2 {
       font-size: 28px; font-weight: 800; margin: 0 0 12px; color: var(--text);
     }
     .welcome-lead {
       font-size: 16px; color: var(--muted); margin: 0 0 28px; line-height: 1.5;
     }
     .welcome-actions {
-      display: flex; flex-direction: column; gap: 12px; margin-bottom: 24px;
+      display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px;
     }
+    .welcome-actions .btn { padding: 10px 12px; }
+    .welcome-action-hint { display: block; margin-top: 2px; font-size: 13px; line-height: 1.35; font-weight: 500; }
     .welcome-note {
       font-size: 13px; color: var(--muted); line-height: 1.6; margin: 0;
       padding: 16px; background: rgba(87,6,140,.08); border-radius: 12px;
@@ -679,6 +682,22 @@
       color: #0e7490;
     }
 
+    .demo-note { margin: 0 0 6px; color: var(--muted); }
+    .demo-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .demo-actions .btn, .welcome-actions .btn, .explore-mta-link { min-height: 45px; }
+    .demo-actions .btn { flex: 1 1 auto; }
+    .explore-mta-link { display: inline-flex; align-items: center; justify-content: center; color: var(--brand); }
+    #ask-panel[hidden] { display: none; }
+    #ask-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+    #today-ask #ask-panel { margin-top: 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); }
+    #today-ask .ask-scroll { max-height: 280px; }
+    #today-ask .ask-scroll:not(:has(.copilot-message)),
+    #today-ask #ask-context, #today-ask #copilot-suggestions,
+    #view-ask .ask-inline-only { display: none; }
+    .today-ask-jump { min-height: 45px; }
+    .ask-inline-title { font-size: 18px; margin: 12px 16px 0; }
+    #today-quick-questions .copilot-suggestion { flex: 1 1 120px; text-align: left; }
+
     .ask-controls { flex: none; padding: 8px 16px 12px; }
     .ask-ai-options { margin-bottom: 8px; }
     .ask-ai-options label { display: flex; align-items: center; gap: 8px; min-height: 44px; width: fit-content; }
@@ -746,10 +765,11 @@
   <div class="wrap tab-view active" id="view-today">
 
     <!-- Dashboard: saved commutes + suggestion + manual switch -->
-    <section id="dashboard"></section>
+    <section id="dashboard"><p role="status">Loading LinkWise…</p></section>
 
     <!-- Countdown: the centerpiece -->
-    <section id="countdown"></section>
+    <section id="countdown" tabindex="-1"></section>
+    <div id="today-ask"></div>
   </div>
 
   <!-- COMMUTES tab view (Build 5 Phase 4): dedicated Commutes screen,
@@ -762,27 +782,36 @@
   </div>
 
   <section class="tab-view ask-view ph-no-capture ph-no-autocapture" id="view-ask" role="tabpanel" aria-labelledby="navAskBtn">
-    <div class="ask-scroll" id="ask-scroll" role="region" aria-label="Ask conversation" tabindex="0">
-      <p class="ask-context" id="ask-context"></p>
-      <button class="btn btn-ghost ask-setup" id="ask-setup" type="button" hidden>Open Commutes</button>
-      <div class="copilot-messages" id="copilot-messages" role="log" aria-label="Messages"></div>
-    </div>
-    <div class="ask-controls">
-      <div class="ask-ai-options" id="ask-ai-options" hidden>
-        <label><input id="ask-ai-toggle" type="checkbox" aria-describedby="ask-ai-note" autocomplete="off" /> AI interpretation</label>
-        <p class="ask-ai-note" id="ask-ai-note">Eligible questions go to OpenRouter. Train times are calculated locally.</p>
+    <div id="ask-panel" class="ph-no-capture ph-no-autocapture">
+      <h2 class="ask-inline-only ask-inline-title">Ask about this trip</h2>
+      <div class="ask-scroll" id="ask-scroll" role="region" aria-label="Ask conversation" tabindex="0">
+        <p class="ask-context" id="ask-context"></p>
+        <button class="btn btn-ghost ask-setup" id="ask-setup" type="button" hidden>Open Commutes</button>
+        <div class="copilot-messages" id="copilot-messages" role="log" aria-label="Messages"></div>
       </div>
-      <div class="copilot-suggestions" id="copilot-suggestions" role="group" aria-label="Suggested questions"></div>
-      <form class="copilot-input-container" id="ask-form">
-        <input type="text" id="copilot-input" class="copilot-input" aria-label="Question about your commute"
-          placeholder="Ask about your commute" autocomplete="off" enterkeyhint="send" />
-        <button class="copilot-send" id="copilot-send-btn" type="submit" aria-label="Send question">
-          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="22" y1="2" x2="11" y2="13"></line>
-            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-          </svg>
-        </button>
-      </form>
+      <div class="ask-controls">
+        <div class="ask-ai-options" id="ask-ai-options" hidden>
+          <label><input id="ask-ai-toggle" type="checkbox" aria-describedby="ask-ai-note" autocomplete="off" /> AI interpretation</label>
+          <p class="ask-ai-note" id="ask-ai-note">Eligible questions go to OpenRouter. Train times are calculated locally.</p>
+        </div>
+        <div class="copilot-suggestions" id="copilot-suggestions" role="group" aria-label="Suggested questions"></div>
+        <div class="copilot-suggestions ask-inline-only" id="today-quick-questions" role="group" aria-label="Quick questions">
+          <button type="button" class="copilot-suggestion">I missed my train</button>
+          <button type="button" class="copilot-suggestion">Can I make my connection?</button>
+          <button type="button" class="copilot-suggestion">When will I arrive?</button>
+          <button type="button" class="copilot-suggestion">What's my next option?</button>
+        </div>
+        <form class="copilot-input-container" id="ask-form">
+          <input type="text" id="copilot-input" class="copilot-input" aria-label="Question about your commute"
+            placeholder="Ask about your commute" autocomplete="off" enterkeyhint="send" />
+          <button class="copilot-send" id="copilot-send-btn" type="submit" aria-label="Send question">
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+        </form>
+      </div>
     </div>
   </section>
 
@@ -827,7 +856,7 @@
     <button id="ph-decline" style="cursor:pointer;border:1px solid #475569;border-radius:8px;padding:8px 12px;font-weight:600;font-size:13px;color:#e2e8f0;background:transparent;">Decline recording</button>
   </div>
 
-  <script src="connection_copilot.js"></script>
-  <script src="app.js?v=8"></script>
+  <script src="connection_copilot.js?v=2"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

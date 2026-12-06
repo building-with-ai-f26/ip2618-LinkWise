@@ -25,7 +25,7 @@ const RECOMMENDED_COMFORT_MIN = 7;
 
 let SCHEDULE = null;          // raw mock schedule document
 let commutes = [];            // user commutes (persisted)
-let activeCommuteId = null;   // currently shown commute (session)
+let activeCommuteId = null;   // currently shown commute
 let activeLegIndex = 0;       // which leg of the active commute is in focus
 let legBoarded = [];          // per-leg boarded train {when, arr} captured as the rider advances
 let tickHandle = null;        // setInterval handle for the 1s countdown
@@ -51,10 +51,11 @@ function showFatalError(err) {
     const wrap = document.querySelector('.wrap') || document.body;
     wrap.insertBefore(banner, wrap.firstChild);
   }
-  banner.innerHTML =
-    '<strong>LinkWise couldn\u2019t load.</strong> ' +
-    String(err && err.message ? err.message : err) +
-    '<br><span style="opacity:.85">Fix: run <code>python3 -m http.server</code> from the <code>app/</code> folder and hard-refresh (Cmd/Ctrl+Shift+R).</span>';
+  banner.innerHTML = '<strong role="alert">LinkWise couldn’t load its trip data.</strong><br>' +
+    '<button type="button" class="btn">Reload LinkWise</button>';
+  banner.querySelector?.('button')?.addEventListener('click', () => window.location.reload());
+  const dashboard = document.getElementById('dashboard');
+  if (dashboard) dashboard.textContent = '';
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c =>
@@ -595,6 +596,9 @@ function loadCommutes() {
 
   let changed = !Array.isArray(saved) || migrated;
   for (const s of ScheduleService.sampleCommutes) {
+    // Bundled timetable samples are examples, not commutes the visitor saved.
+    // Keep previously saved records and seed only the legacy demo entries.
+    if (!isDemoCommute(s)) continue;
     if (seeded.includes(s.id)) continue;             // already seeded once — never again
     if (!commutes.some(c => c.id === s.id)) { commutes.push(sampleToCommute(s)); }
     seeded.push(s.id);
@@ -662,6 +666,81 @@ function suggestCommuteId(now) {
 // ===========================================================================
 
 let mtaTechnicalDemo = null;
+const STARTUP_CHOICE_KEY = 'linkwise.startup-choice';
+const DEMO_VISITED_KEY = 'linkwise.demo-visited';
+const DEMO_DAYS = [0, 1, 2, 3, 4, 5, 6];
+const DEMO_ROUND_TRIP_ID = 'demo_day_round_trip';
+const demoRoundTrip = ['outbound', 'return'].map(direction => ({
+  id: 'demo_day_' + direction,
+  roundTripId: DEMO_ROUND_TRIP_ID,
+  name: direction === 'outbound' ? 'Demo commute to New York' : 'Demo commute to New Jersey',
+  demo: true,
+  recurringDays: DEMO_DAYS,
+  scheduleMode: 'next_available',
+  walkMinutes: 0,
+  legs: [1, 2].map(number => ({ serviceId: 'demo_day_' + direction + '_' + number, preferredTime: 'next' }))
+}));
+
+function addDemoRoundTripSchedule() {
+  // Invented all-day service for the guided example, including weekends.
+  // Separate IDs keep this from replacing real or existing demo schedules.
+  const routes = [
+    ['HBLR', 'hblr_port_imperial', 'hblr_hoboken', 'Toward Hoboken', 'Light Rail', 0, 12],
+    ['PATH', 'path_hoboken', 'path_33rd', 'Toward 33rd Street', 'PATH', 18, 20],
+    ['PATH', 'path_33rd', 'path_hoboken', 'Toward Hoboken', 'PATH', 8, 20],
+    ['HBLR', 'hblr_hoboken', 'hblr_port_imperial', 'Toward Port Imperial', 'Light Rail', 14, 12]
+  ];
+  const start = '20250101', end = '20301231';
+  ScheduleService.addScheduledDoc({
+    _meta: { dataBasis: 'demo', serviceStart: start, serviceEnd: end },
+    services: demoRoundTrip.flatMap(c => c.legs).map(({ serviceId }, i) => {
+      const [operator, origin, destination, direction, line, offset, duration] = routes[i];
+      return {
+        id: serviceId, operator, origin, destination, direction, line,
+        dataBasis: 'demo', demoOnly: true,
+        calendars: { daily: { days: DEMO_DAYS, start, end, add: [], except: [] } },
+        trips: Array.from({ length: 72 }, (_, n) => {
+          const depMin = n * 20 + offset;
+          return { cal: 'daily', depMin, arrMin: depMin + duration };
+        })
+      };
+    })
+  });
+}
+
+function startDemoCommute(direction = 0) {
+  activateCommute(demoRoundTrip[direction].id);
+  switchTab('today');
+  el('countdown').focus();
+}
+
+function readStartupChoice() {
+  try { return localStorage.getItem(STARTUP_CHOICE_KEY); } catch { return null; }
+}
+
+function rememberStartupChoice(choice) {
+  try {
+    if (choice === null) localStorage.removeItem(STARTUP_CHOICE_KEY);
+    else localStorage.setItem(STARTUP_CHOICE_KEY, choice);
+  } catch { /* still usable for this visit */ }
+}
+
+function initialCommuteId(now, choice) {
+  const saved = commutes.filter(c => !isDemoCommute(c));
+  if (demoRoundTrip.some(c => c.id === choice) || saved.some(c => c.id === choice)) return choice;
+  if (saved.length) return suggestCommuteId(now);
+  // Honor opt-ins saved by the first Demo Day preview.
+  try {
+    if (!choice && localStorage.getItem(DEMO_VISITED_KEY) === 'true') return demoRoundTrip[0].id;
+  } catch { /* storage unavailable */ }
+  return null;
+}
+
+function beginWelcomeSetup() {
+  rememberStartupChoice('create');
+  switchTab('commutes');
+  openRoundTripSetup(null);
+}
 
 function mtaDemoForLocation(hash) {
   if (hash !== '#explore-mta') return null;
@@ -670,7 +749,8 @@ function mtaDemoForLocation(hash) {
 }
 
 function activeCommute() {
-  return mtaTechnicalDemo || commutes.find(c => c.id === activeCommuteId) || null;
+  return mtaTechnicalDemo || demoRoundTrip.find(c => c.id === activeCommuteId) ||
+    commutes.find(c => c.id === activeCommuteId) || null;
 }
 
 // Resolve the chosen departure for a leg: the next departure at/after its
@@ -1339,26 +1419,41 @@ function renderDashboard() {
   }
   const userCommutes = commutes.filter(c => !isDemoCommute(c));
   
-  // Welcome screen for first-time visitors
+  const commute = activeCommute();
+  if (commute?.roundTripId === DEMO_ROUND_TRIP_ID) {
+    const isReturn = commute === demoRoundTrip[1];
+    box.innerHTML = `<p class="demo-note">Demo commute · Simulated train times</p><div class="demo-actions">
+      <button class="btn btn-ghost" id="demoDirectionBtn">${isReturn ? 'Show outbound trip' : 'Show return trip'}</button>
+      <button class="btn btn-ghost" id="changeCommuteBtn">Change commute</button>
+    </div>`;
+    el('demoDirectionBtn').addEventListener('click', () => startDemoCommute(isReturn ? 0 : 1));
+    el('changeCommuteBtn').addEventListener('click', () => {
+      switchTab('commutes');
+      el('navCommutesBtn').focus();
+    });
+    return;
+  }
+
   if (userCommutes.length === 0) {
     box.innerHTML = `
-      <div class="welcome">
-        <h1>LinkWise</h1>
-        <p class="welcome-lead">Understand your multi-leg transit connections. See departure times, arrivals, total duration, and transfers in one view.</p>
+      <section class="welcome">
+        <p class="welcome-brand">LinkWise</p>
+        <h2>Your NJ–NYC commute, made easier.</h2>
+        <p class="welcome-lead">Stop guessing when to leave or whether you'll make your connection. Plan your trains, track your transfer time, and know what to do if you miss one.</p>
         <div class="welcome-actions">
-          <button class="btn btn-primary" id="welcomeSampleBtn">Try a sample journey</button>
+          <button type="button" class="btn btn-primary" id="welcomeSampleBtn" aria-describedby="welcomeDemoHint">
+            Try a demo commute
+            <span class="welcome-action-hint" id="welcomeDemoHint" aria-hidden="true">See how LinkWise works in seconds</span>
+          </button>
+          <button type="button" class="btn btn-ghost" id="welcomeCreateBtn" aria-describedby="welcomeCreateHint">
+            Create my commute
+            <span class="welcome-action-hint" id="welcomeCreateHint" aria-hidden="true">Set up your own NJ–NYC journey</span>
+          </button>
         </div>
-        <p class="welcome-note">
-          The sample journey uses simulated NJ corridor data.
-        </p>
-      </div>`;
-    el('welcomeSampleBtn').addEventListener('click', function() {
-      // Build 5 Phase 4: routed through the ONE Commutes setup flow (not a
-      // second, parallel onboarding path) -- pre-fills the same Port Imperial
-      // → Hoboken → 33rd St sample route.
-      switchTab('commutes');
-      openRoundTripSetup(null, { sample: true });
-    });
+        <a class="explore-mta-link" href="./?view=mta#explore-mta">Explore live MTA trains</a>
+      </section>`;
+    el('welcomeCreateBtn').addEventListener('click', beginWelcomeSetup);
+    el('welcomeSampleBtn').addEventListener('click', () => startDemoCommute());
     // Show storage warning if unavailable
     if (!checkStorageAvailable()) {
       const warn = document.createElement('div');
@@ -1385,6 +1480,7 @@ function closeDrawer() { el('drawer').classList.remove('open'); }
 
 function activateCommute(id) {
   activeCommuteId = id;
+  rememberStartupChoice(id);
   activeLegIndex = 0;
   legBoarded = [];
   closeDrawer();
@@ -1604,10 +1700,10 @@ function renderCommutesScreen() {
         <h2>Set up your commute</h2>
         <p>Save your route and weekly schedule once -- Today and Ask will use it automatically.</p>
         <button class="btn" id="cxAddBtn">+ Add a commute</button>
-        <button class="btn btn-ghost" id="cxSampleBtn" style="margin-top:10px;">Use a sample round trip</button>
+        <button class="btn btn-ghost" id="cxSampleBtn" style="margin-top:10px;">Try a demo commute</button>
       </div>`;
     el('cxAddBtn').addEventListener('click', () => openRoundTripSetup(null));
-    el('cxSampleBtn').addEventListener('click', () => openRoundTripSetup(null, { sample: true }));
+    el('cxSampleBtn').addEventListener('click', () => startDemoCommute());
     return;
   }
 
@@ -1642,9 +1738,11 @@ function renderCommutesScreen() {
     ${cards}
     <div class="cx-actions" style="margin-top:16px;flex-direction:column;">
       <button class="btn" id="cxAddBtn">+ Add a commute</button>
+      <button class="btn btn-ghost" id="cxSampleBtn">Try a demo commute</button>
     </div>`;
 
   el('cxAddBtn').addEventListener('click', () => openRoundTripSetup(null));
+  el('cxSampleBtn').addEventListener('click', () => startDemoCommute());
 
   box.querySelectorAll('[data-edit-trip]').forEach(b => b.addEventListener('click', () => {
     const key = b.getAttribute('data-edit-trip');
@@ -1760,6 +1858,7 @@ function openRoundTripSetup(trip, opts) {
 function closeRoundTripSetup() {
   el('sheet').classList.remove('open');
   tripDraft = null;
+  if (readStartupChoice() === 'create') rememberStartupChoice(null);
 }
 
 function tripModePicker(group, mode) {
@@ -1992,6 +2091,7 @@ function saveRoundTripSetup() {
 
   if (!activeCommuteId || !commutes.some(c => c.id === activeCommuteId)) {
     activeCommuteId = newMembers[0] ? newMembers[0].id : suggestCommuteId(new Date());
+    rememberStartupChoice(activeCommuteId);
     activeLegIndex = 0; legBoarded = [];
   }
   closeRoundTripSetup();
@@ -2220,8 +2320,8 @@ function renderCountdown() {
   const userCommutes = commutes.filter(c => !isDemoCommute(c));
   
   // Welcome screen countdown area (matches dashboard)
-  if (!mtaTechnicalDemo && userCommutes.length === 0) {
-    box.innerHTML = `<div class="cd-empty"><p class="hint">Create a commute to see the countdown</p></div>`;
+  if (!mtaTechnicalDemo && userCommutes.length === 0 && c?.roundTripId !== DEMO_ROUND_TRIP_ID) {
+    box.textContent = '';
     return;
   }
   
@@ -2240,7 +2340,8 @@ function renderCountdown() {
   const isDemo = ScheduleService.isDemo(leg.serviceId);
   // Offer an opt-in migration when a published-schedule equivalent exists for
   // this commute and it isn't already on scheduled data.
-  const migratable = commuteHasScheduledEquivalent(c);
+  const isGuidedDemo = c.roundTripId === DEMO_ROUND_TRIP_ID;
+  const migratable = !isGuidedDemo && commuteHasScheduledEquivalent(c);
 
   // Keep the live cache warm; re-render when fresh data lands.
   if (isLive) maybeRefreshLive(leg, renderCountdown);
@@ -2376,15 +2477,9 @@ function renderCountdown() {
     ? '' // the operator/line for leg 1 is already shown in the timeline below -- avoid duplication
     : `<div class="cd-op" style="--op:${info.operatorColor}"><span class="cd-op-dot"></span>${esc(info.operatorName)}${info.line ? ' · ' + esc(info.line) : ''}</div>`;
 
-  // Phase 3 refinement (Issue 1 root cause fix): make the commute's ACTUAL
-  // scheduling mode always visible, and -- for arrive_by -- explicitly call
-  // out when today's own deadline has already passed and a later day's plan
-  // is shown instead. This was the missing transparency that let a next-
-  // available/fixed journey's station-only arrival look, at a glance,
-  // indistinguishable from an arrive_by journey's deadline-gated arrival.
   const modeChip = `<span class="tc-mode">${esc(modeLabel(c))}</span>`;
-  const deadlinePassedNote = (activeLegIndex === 0 && plan && plan.mode === 'arrive_by' && plan.feasible && plan.isToday === false)
-    ? `<p class="tc-deadline-note">Today’s ${esc(c.arrivalGoal || 'target')} deadline has already passed — showing the next available day instead (${esc(dayLabel)}).</p>`
+  const nextServiceNote = (activeLegIndex === 0 && plan?.mode === 'arrive_by' && plan.feasible && !plan.isToday)
+    ? `<p class="tc-deadline-note">Next eligible service day: ${esc(dayLabel)}. Arrival target: ${esc(c.arrivalGoal || 'your target time')}.</p>`
     : '';
 
   // Single source badge + concise footnote (shown once; no repeated SCHEDULED chips) --
@@ -2447,7 +2542,7 @@ function renderCountdown() {
         <span class="cd-meta-item">Leg ${activeLegIndex + 1} of ${c.legs.length}</span>
       </div>
       ${routeLine}
-      ${deadlinePassedNote}
+      ${nextServiceNote}
       ${opRow}
       <div class="tc-next">
         <div class="tc-next-time">${fmtClock(primary.when)}</div>
@@ -2455,6 +2550,7 @@ function renderCountdown() {
         ${curArrLine}
       </div>
       ${arrivalHtml}
+      ${!mtaTechnicalDemo ? '<button class="link-btn today-ask-jump" type="button" id="todayAskJump">Ask about this trip ↓</button>' : ''}
       ${timelineHtml}
       ${rideHome}
       ${freshness ? `<div class="cd-freshness">${freshness}</div>` : ''}
@@ -2478,10 +2574,11 @@ function renderCountdown() {
 
       <div class="cd-foot">
         ${migratable ? '<button class="link-btn" id="migrateBtn">Use real schedule</button>' : ''}
-        <button class="link-btn" id="editCommuteBtn">Edit journey</button>
+        ${!isGuidedDemo && !mtaTechnicalDemo ? '<button class="link-btn" id="editCommuteBtn">Edit journey</button>' : ''}
       </div>
     </div>`;
 
+  document.getElementById('todayAskJump')?.addEventListener('click', () => el('copilot-input').focus());
   el('onTrainBtn').addEventListener('click', () => {
     // Record the train the rider is boarding for THIS leg so the next leg can be
     // chosen from its scheduled arrival (transfer-aware), not the device clock.
@@ -2558,6 +2655,7 @@ function startTicking() {
 function renderAll() {
   renderDashboard();
   renderCountdown();
+  placeAskPanel();
   startTicking();
 }
 
@@ -2598,6 +2696,19 @@ function renderHeader() {
   }
 }
 
+// Move one panel and its existing event handlers, input, and transcript.
+function placeAskPanel() {
+  const panel = document.getElementById('ask-panel');
+  if (!panel) return;
+  const inline = activeTab === 'today';
+  const container = el(inline ? 'today-ask' : 'view-ask');
+  if (panel.parentNode !== container) container.appendChild(panel);
+  const commute = activeCommute();
+  panel.hidden = inline && (Boolean(mtaTechnicalDemo) || !commute ||
+    (commute.roundTripId !== DEMO_ROUND_TRIP_ID && !commutes.some(c => !isDemoCommute(c))));
+  if (inline && !panel.hidden) renderAskContext();
+}
+
 // Switch views without recreating the Ask transcript.
 function switchTab(tab) {
   const enteringAsk = tab === 'ask' && activeTab !== 'ask';
@@ -2623,6 +2734,7 @@ function switchTab(tab) {
     closeDrawer();
   }
 
+  placeAskPanel();
   if (enteringAsk) {
     renderAskContext();
     window.posthog && posthog.capture('opened_copilot');
@@ -2637,11 +2749,8 @@ function initAppShell() {
   if (navCommutesBtn) navCommutesBtn.addEventListener('click', () => switchTab('commutes'));
   if (navAskBtn) navAskBtn.addEventListener('click', () => switchTab('ask'));
 
-  // First-run (no saved non-demo commute): land on Commutes/setup instead of
-  // an empty Today screen, per Part 4's explicit first-run requirement.
-  const userCommutes = commutes.filter(c => !isDemoCommute(c));
   if (mtaTechnicalDemo) el('mainNav').hidden = true;
-  switchTab(mtaTechnicalDemo || userCommutes.length > 0 ? 'today' : 'commutes');
+  switchTab('today');
 }
 
 // ===========================================================================
@@ -2649,7 +2758,7 @@ function initAppShell() {
 // ===========================================================================
 
 function serviceOptions(selectedId) {
-  return ScheduleService.services.filter(service => !service.live || service.id === selectedId).map(s => {
+  return ScheduleService.services.filter(service => (!service.live && !service.demoOnly) || service.id === selectedId).map(s => {
     const info = ScheduleService.describeService(s.id);
     const label = `${info.operatorShort}: ${info.originName} \u2192 ${info.destinationName}`;
     return `<option value="${s.id}" ${s.id === selectedId ? 'selected' : ''}>${esc(label)}</option>`;
@@ -2932,8 +3041,9 @@ async function init() {
   loadCommutes();
   mtaTechnicalDemo = mtaDemoForLocation(window.location?.hash);
 
-  // Open on the commute suggested for right now.
-  activeCommuteId = suggestCommuteId(new Date());
+  const choice = readStartupChoice();
+  activeCommuteId = initialCommuteId(new Date(), choice);
+  addDemoRoundTripSchedule();
   activeLegIndex = 0;
   legBoarded = [];
 
@@ -2955,6 +3065,7 @@ async function init() {
   // run after loadCommutes()/renderAll()/initCopilot() so it can correctly
   // detect first-run and wire the already-rendered nav/drawer/chat elements.
   initAppShell();
+  if (!mtaTechnicalDemo && !activeCommuteId && choice === 'create') beginWelcomeSetup();
 }
 
 // ===========================================================================
@@ -2993,7 +3104,6 @@ function initCopilot() {
     const commute = activeCommute();
     const parsed = parseIntent(text);
     const legAtSend = activeLegIndex;
-    const tabAtSend = activeTab;
     const previousIntent = prior?.commute === commute && prior?.leg === legAtSend ? prior.intent : null;
     let classification;
     if (canUsePrivateAI && aiToggle.checked && parsed.intent === 'unknown') {
@@ -3010,7 +3120,7 @@ function initCopilot() {
         el('copilot-send-btn').disabled = false;
       }
       if (!aiToggle.checked || revisionAtSend !== optInRevision) classification = null;
-      if (commute !== activeCommute() || legAtSend !== activeLegIndex || tabAtSend !== activeTab) {
+      if (commute !== activeCommute() || legAtSend !== activeLegIndex) {
         // The answer would refer to a different journey.
         addMessage('assistant', 'Your journey view changed. Ask again about the current trip.');
         return;
@@ -3062,6 +3172,13 @@ function initCopilot() {
     window.posthog && posthog.capture('copilot_message_sent', { intent: resolved.intent });
   };
 
+  document.getElementById('today-quick-questions')?.addEventListener('click', event => {
+    if (!pending && event.target.classList.contains('copilot-suggestion')) {
+      input.value = event.target.textContent;
+      sendMessage();
+    }
+  });
+
   form.addEventListener('submit', event => {
     event.preventDefault();
     return sendMessage();
@@ -3084,7 +3201,7 @@ function askJourneyContext(commute, index, now) {
   const legIndex = Math.min(index, commute.legs.length - 1);
   const leg = commute.legs[legIndex];
   const info = ScheduleService.describeService(leg.serviceId);
-  const weekday = now.getDay() >= 1 && now.getDay() <= 5;
+  const weekday = commute.roundTripId === DEMO_ROUND_TRIP_ID || (now.getDay() >= 1 && now.getDay() <= 5);
   const suggestions = weekday ? ['I missed my train'] : [];
   // Only offer the operator-specific prompt when it identifies one leg.
   if (weekday && commute.legs.length > 1 &&

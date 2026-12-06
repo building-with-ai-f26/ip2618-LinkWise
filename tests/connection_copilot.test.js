@@ -10,6 +10,8 @@ const { parseIntent, generateResponse, INTENT_PATTERNS } = require('../docs/app/
 // Test configuration
 let pass = 0;
 let fail = 0;
+// The default fixtures describe a weekday trip, including when run on weekends.
+const weekdayNow = new Date('2026-12-01T07:59:00');
 
 function check(label, condition) {
   if (condition) {
@@ -198,7 +200,7 @@ console.log('\\n=== Response Generation Tests ===\\n');
 console.log('Transfer Feasibility Responses:');
 {
   const parsed = { intent: 'transfer_feasibility' };
-  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  const response = generateResponse(parsed, mockCommuteMultiLeg, weekdayNow, mockDeps);
   
   check('Returns text response', !!response.text);
   check('Includes transfer time in minutes', response.text.includes('7 minutes'));
@@ -213,7 +215,7 @@ console.log('Transfer Feasibility Responses:');
 console.log('\\nTransfer Feasibility - Single Leg:');
 {
   const parsed = { intent: 'transfer_feasibility' };
-  const response = generateResponse(parsed, mockCommuteSingleLeg, new Date(), mockDeps);
+  const response = generateResponse(parsed, mockCommuteSingleLeg, weekdayNow, mockDeps);
   
   check('Explains no transfer needed', response.text.toLowerCase().includes('single'));
   check('No card for single leg', !response.card);
@@ -222,7 +224,7 @@ console.log('\\nTransfer Feasibility - Single Leg:');
 console.log("\nMissed Train Responses (Multi-Leg with Context):");
 {
   const parsed = { intent: "missed_train" };
-  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  const response = generateResponse(parsed, mockCommuteMultiLeg, weekdayNow, mockDeps);
   
   check("Returns text response", !!response.text);
   // With context-aware logic, may either auto-infer (with assumption) or ask for clarification
@@ -235,7 +237,7 @@ console.log("\nMissed Train Responses (Multi-Leg with Context):");
 console.log("\nMissed Train Responses (Single-Leg):");
 {
   const parsed = { intent: "missed_train" };
-  const response = generateResponse(parsed, mockCommuteSingleLeg, new Date(), mockDeps);
+  const response = generateResponse(parsed, mockCommuteSingleLeg, weekdayNow, mockDeps);
   
   check("Returns text response (single-leg)", !!response.text);
   check("Shows missed train info (single-leg)", response.text.toLowerCase().includes("missed"));
@@ -247,7 +249,7 @@ console.log("\nMissed Train Responses (Single-Leg):");
 console.log('\\nArrival Time Responses:');
 {
   const parsed = { intent: 'arrival_time' };
-  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  const response = generateResponse(parsed, mockCommuteMultiLeg, weekdayNow, mockDeps);
   
   check('Returns text response', !!response.text);
   check('Includes arrival time', response.text.includes('8:40 AM'));
@@ -261,7 +263,7 @@ console.log('\\nArrival Time Responses:');
 console.log('\\nTransfer Buffer Responses:');
 {
   const parsed = { intent: 'transfer_buffer' };
-  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  const response = generateResponse(parsed, mockCommuteMultiLeg, weekdayNow, mockDeps);
   
   check('Returns text response', !!response.text);
   check('Includes transfer time', response.text.includes('7 minutes'));
@@ -273,7 +275,7 @@ console.log('\\nTransfer Buffer Responses:');
 console.log('\\nPlatform Info Responses:');
 {
   const parsed = { intent: 'platform_info' };
-  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  const response = generateResponse(parsed, mockCommuteMultiLeg, weekdayNow, mockDeps);
   
   check('Explains unavailability', response.text.toLowerCase().includes('not available') || response.text.toLowerCase().includes("aren't available"));
   check('No card for unavailable info', !response.card);
@@ -283,7 +285,7 @@ console.log('\\nPlatform Info Responses:');
 console.log('\\nHelp Responses:');
 {
   const parsed = { intent: 'help' };
-  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  const response = generateResponse(parsed, mockCommuteMultiLeg, weekdayNow, mockDeps);
   
   check('Returns helpful text', !!response.text);
   check('Includes example questions', response.text.includes('connection') || response.text.includes('arrive'));
@@ -293,7 +295,7 @@ console.log('\\nHelp Responses:');
 console.log('\\nUnknown Responses:');
 {
   const parsed = { intent: 'unknown' };
-  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), mockDeps);
+  const response = generateResponse(parsed, mockCommuteMultiLeg, weekdayNow, mockDeps);
   
   check('Returns polite unclear message', !!response.text);
   check('Provides helpful suggestions', response.suggestions && response.suggestions.length > 0);
@@ -302,7 +304,7 @@ console.log('\\nUnknown Responses:');
 console.log('\\nNo Active Commute:');
 {
   const parsed = { intent: 'transfer_feasibility' };
-  const response = generateResponse(parsed, null, new Date(), mockDeps);
+  const response = generateResponse(parsed, null, weekdayNow, mockDeps);
   
   check('Explains no commute selected', response.text.toLowerCase().includes('commute'));
   check('No card when no commute', !response.card);
@@ -328,13 +330,13 @@ console.log('Data Source Labels:');
   
   const parsed = { intent: 'arrival_time' };
   
-  const liveResponse = generateResponse(parsed, liveCommute, new Date(), mockDeps);
+  const liveResponse = generateResponse(parsed, liveCommute, weekdayNow, mockDeps);
   check('LIVE label for live service', liveResponse.card && liveResponse.card.dataSource === 'LIVE');
   
-  const demoResponse = generateResponse(parsed, demoCommute, new Date(), mockDeps);
+  const demoResponse = generateResponse(parsed, demoCommute, weekdayNow, mockDeps);
   check('DEMO label for demo service', demoResponse.card && demoResponse.card.dataSource === 'DEMO');
   
-  const scheduledResponse = generateResponse(parsed, scheduledCommute, new Date(), mockDeps);
+  const scheduledResponse = generateResponse(parsed, scheduledCommute, weekdayNow, mockDeps);
   check('SCHEDULED label for scheduled service', scheduledResponse.card && scheduledResponse.card.dataSource === 'SCHEDULED');
 }
 
@@ -351,7 +353,7 @@ console.log('Missing Data Handling:');
   const incompleteDeps = { ...mockDeps, calculateJourneyMetrics: incompleteMetricsMock };
   
   const parsed = { intent: 'transfer_feasibility' };
-  const response = generateResponse(parsed, mockCommuteMultiLeg, new Date(), incompleteDeps);
+  const response = generateResponse(parsed, mockCommuteMultiLeg, weekdayNow, incompleteDeps);
   
   check('Handles null metrics gracefully', !!response.text);
   check('Explains unavailability', response.text.toLowerCase().includes("can't calculate") || response.text.toLowerCase().includes("don't have"));
@@ -394,7 +396,7 @@ console.log('\nDashboard Agreement -- comfortable/tight flags:');
       };
     }
   });
-  const r1 = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, new Date(), depsComfortable);
+  const r1 = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, weekdayNow, depsComfortable);
   check('Agrees with dashboard: comfortable=true -> comfortable wording', r1.text.toLowerCase().includes('comfortable'));
   check('Card feasibility reflects comfortable', r1.card && r1.card.feasibility === 'Yes, comfortable');
   
@@ -410,7 +412,7 @@ console.log('\nDashboard Agreement -- comfortable/tight flags:');
       };
     }
   });
-  const r2 = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, new Date(), depsTight);
+  const r2 = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, weekdayNow, depsTight);
   check('Agrees with dashboard: tight=true -> tight wording', r2.text.toLowerCase().includes('tight'));
   check('Card feasibility reflects tight', r2.card && r2.card.feasibility === 'Yes, but tight');
 }
@@ -429,7 +431,7 @@ console.log('\nZero-Minute Transfer Is Not Treated As Missing Data:');
       };
     }
   });
-  const r = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, new Date(), depsZero);
+  const r = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, weekdayNow, depsZero);
   check('A 0-minute transfer still returns a real answer, not missing data', r.card !== null && r.card.transferMin === 0);
   check('A 0-minute transfer is below the feasibility minimum', r.card?.feasibility === 'Not feasible');
   check('Does not claim data is incomplete', !r.text.toLowerCase().includes("don't have complete"));
@@ -443,7 +445,7 @@ console.log('\nSpecific Missing-Data Explanations:');
       return { firstArr: new Date('2026-01-01T08:00:00'), secondDep: null, transferMin: null, transferStation: null };
     }
   });
-  const r = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, new Date(), depsNoSecondLeg);
+  const r = generateResponse({ intent: 'transfer_feasibility' }, mockCommuteMultiLeg, weekdayNow, depsNoSecondLeg);
   check('Names the specific leg/operator that is missing', r.text.includes('UNAVAILABLE') || r.text.toLowerCase().includes('second leg') || r.text.toLowerCase().includes('path'));
   check('Does not fabricate a transfer time', !r.card);
 }
@@ -454,7 +456,7 @@ console.log('\nNo Fabricated Trains When Schedule Is Empty:');
     ScheduleService: Object.assign({}, mockScheduleService, { upcomingDepartures: function() { return []; } }),
     commutePlan: function() { return { feasible: true, board: new Date('2026-01-01T08:00:00') }; }
   });
-  const r = generateResponse({ intent: 'missed_train' }, mockCommuteSingleLeg, new Date(), depsEmpty);
+  const r = generateResponse({ intent: 'missed_train' }, mockCommuteSingleLeg, weekdayNow, depsEmpty);
   check('No card fabricated when schedule is empty', !r.card);
   check('Explains the absence honestly', r.text.toLowerCase().includes("can't find"));
 }

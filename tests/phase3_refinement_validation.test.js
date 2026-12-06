@@ -237,9 +237,20 @@ console.log('\nScenario 5: Deadline already missed -- explicit note, never a lat
   const html = fakeElements['countdown'].innerHTML;
   global.Date = realNow; sandbox.Date = realNow;
 
-  check('explicitly states today\'s deadline already passed', html.includes('deadline has already passed'));
-  check('identifies the shown plan as the NEXT available day, not silently as today', /showing the next available day instead/i.test(html));
-  check('never presents the (later-day) arrival as meeting TODAY\'s deadline without the note', html.includes('deadline has already passed') || !html.includes('09:00'));
+  check('identifies the next eligible service day and arrival target', html.includes('Next eligible service day: Wednesday. Arrival target: 09:00.'));
+  const sunday = new Date(2025, 0, 12, 14);
+  c.recurringDays = [1];
+  global.Date = class extends realNow {
+    constructor(...a) { super(...(a.length ? a : [sunday.getTime()])); }
+    static now() { return sunday.getTime(); }
+  };
+  sandbox.Date = global.Date;
+  sandbox.__renderCountdown();
+  const sundayHtml = fakeElements['countdown'].innerHTML;
+  global.Date = realNow; sandbox.Date = realNow;
+  check('Sunday reports the Monday service day without claiming a Sunday deadline passed',
+    sundayHtml.includes('Next eligible service day: Monday.') && !sundayHtml.includes('deadline has already passed'));
+
 }
 
 console.log('\nScenario 6: Journey timeline chronology (rendered HTML)');
