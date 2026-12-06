@@ -215,6 +215,13 @@
       margin-top: 8px;
     }
     .shots img { height: auto; }
+    #demo-video iframe {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 16 / 9;
+      border: 0;
+    }
   </style>
 </head>
 <body>
@@ -249,7 +256,16 @@
       </div>
       <div id="demo-video">
         <h3>Two-minute Demo Day video</h3>
-        <p>Video link pending.</p>
+        <iframe
+          src="https://www.youtube-nocookie.com/embed/Y15b9Iss7mQ"
+          title="LinkWise two-minute Demo Day walkthrough"
+          width="560"
+          height="315"
+          loading="lazy"
+          referrerpolicy="strict-origin-when-cross-origin"
+          allow="encrypted-media; picture-in-picture; fullscreen"
+          allowfullscreen></iframe>
+        <p><a href="https://youtu.be/Y15b9Iss7mQ">Watch the LinkWise demo on YouTube</a></p>
       </div>
     </section>
 
@@ -425,7 +441,7 @@
           <li><strong>Lessons:</strong> Reducing commuter friction took changes across the entire experience. Clear onboarding helps visitors get started, and inline Ask gives riders a way to recover from a missed train without leaving Today. That focus on recurring connections and recovery gives LinkWise a distinct role alongside general navigation tools.</li>
           <li><strong>Separate push days:</strong> The local Git reflog records successful pushes to the Build 5 branch on Dec 3 at 6:36 p.m. ET (<code>908df5f</code>) and Dec 6 at 1:19 p.m. ET (<code>6fb8c1e</code>). The two-date requirement is documented. Builder confirmation of outside-class timing is pending.</li>
           <li><strong>Rollback rehearsal (Dec 6, 2026):</strong> In an isolated temporary copy, the builder removed the app entry page to simulate a broken release, then restored the original file. The app loaded successfully, the builder completed a synthetic demo commute, and Ask returned a working response. Recovery took approximately 70 seconds, meeting the under-two-minute target locally. The public deployment was untouched. Production rollback through GitHub Pages remains unverified.</li>
-          <li><strong>Two-minute product video:</strong> <a href="#demo-video">Video link pending</a>.</li>
+          <li><strong>Two-minute product video:</strong> <a href="#demo-video">Watch the Demo Day walkthrough</a>.</li>
           <li><strong>Development time and API usage:</strong> Build 5 took 6 hours. The private OpenRouter prototype made 46 requests using approximately 11,700 tokens. The dashboard displayed $0.00 at two-decimal precision. Estimated usage cost was approximately $0.0035 based on the displayed blended rate. Codex was covered by an existing subscription with no project-specific allocation.</li>
         </ul>
       </div>
