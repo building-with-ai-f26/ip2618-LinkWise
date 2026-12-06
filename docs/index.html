@@ -214,6 +214,13 @@
       color: var(--muted);
       margin-top: 8px;
     }
+    .showcase-slot {
+      padding: 16px;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      background: var(--card-2);
+    }
+    .showcase-slot p { margin: 4px 0 0; }
   </style>
 </head>
 <body>
@@ -221,8 +228,8 @@
     <!-- HERO / PRODUCT PITCH -->
     <header>
       <span class="eyebrow">NYU Stern · Building with AI · Fall 2026</span>
-      <h1>LinkWise</h1>
-      <p class="tagline">Your personal commute connection assistant.</p>
+      <h1>LinkWise — Your NJ–NYC commute, made easier.</h1>
+      <p class="tagline">Plan recurring NJ–NYC journeys, understand your train connections, and get help when plans change.</p>
       <div class="cta-row">
         <a class="btn" href="app/" onclick="window.posthog && posthog.capture('clicked_try_product')">Try LinkWise →</a>
         <a class="btn btn-secondary" href="#live-demo">See the Product</a>
@@ -233,19 +240,31 @@
 
     <!-- DEMO / SCREENSHOT / VIDEO SHOWCASE -->
     <section id="live-demo">
-      <h2>See LinkWise in action</h2>
-      <p>When your commute takes more than one train, see what leaves next, how much time you have to change trains, and when you can expect to arrive based on the available data.</p>
-      <h3>Try the Build 5 experience</h3>
-      <p><a href="app/">Open LinkWise →</a> Create your own commute or start a ready-made NJ–NYC round trip. The demo takes you straight to Today and labels its simulated train times <strong>DEMO</strong>.</p>
+      <h2>Build 5 is live</h2>
+      <p><a href="app/">Open LinkWise →</a> Create your own commute or try a ready-made NJ–NYC round trip. The sample opens directly on Today and labels simulated train times <strong>DEMO</strong>.</p>
       <ul>
-        <li><strong>Today</strong> shows your active trip, next departure, transfer, and estimated arrival when the schedule supports it. Ask a quick question right below the trip.</li>
-        <li><strong>Commutes</strong> saves recurring round trips and weekday preferences in your browser. You can also restart the demo there.</li>
-        <li><strong>Ask</strong> helps you check a transfer or arrival and see your next feasible option after a missed train. The same conversation follows you between Today and Ask.</li>
+        <li><strong>Today</strong> shows your upcoming departure, transfer details, and estimated arrival when timing is available. Ask a question right below the trip.</li>
+        <li><strong>Commutes</strong> lets you create, save, and manage recurring morning and evening journeys with weekday timing preferences.</li>
+        <li><strong>Ask</strong> helps you recover after a missed train, check your arrival time, or see whether a connection is feasible. Your conversation follows you between Today and the Ask tab.</li>
       </ul>
-      <p>Build 5 is the Demo Day release candidate. The public experience uses deterministic Ask. DeepSeek through OpenRouter remains a private, local opt-in prototype.</p>
+      <p>Public Ask uses deterministic timetable calculations. DeepSeek through OpenRouter is a private, local opt-in prototype.</p>
+      <h3>Build 5 screenshots</h3>
+      <div class="shots">
+        <div class="showcase-slot"><strong>Welcome screen</strong><p>Pending an approved capture of the first-visit choices.</p></div>
+        <div class="showcase-slot"><strong>Today + inline Ask</strong><p>Pending an approved capture of a synthetic trip and an Ask response.</p></div>
+        <div class="showcase-slot"><strong>Recurring Commutes</strong><p>Pending an approved capture of a synthetic morning and evening round trip.</p></div>
+      </div>
+      <div id="demo-video">
+        <h3>Two-minute Demo Day video</h3>
+        <p>Video link pending.</p>
+      </div>
+    </section>
+
+    <section id="historical-evidence">
+      <h2>Historical development evidence</h2>
       <div id="explore">
-        <h3>Explore live MTA trains</h3>
-        <p><a href="app/#explore-mta">Open the standalone MTA technical demo →</a> See departures for one subway service when the official feed is fresh. The demo shows <strong>UNAVAILABLE</strong> when predictions are missing or stale and runs separately from NJ–NYC trip planning.</p>
+        <h3>Build 2 MTA live-data proof of concept</h3>
+        <p>The <a href="app/#explore-mta">standalone MTA technical demo</a> shows departures for one subway service. It labels verified fresh predictions <strong>LIVE</strong> and stale or missing predictions <strong>UNAVAILABLE</strong>. It does not calculate transfers or destination arrivals. The complete journey demo uses synthetic NJ–NYC data.</p>
       </div>
       <h3>Build 4 Before/After Evidence</h3>
       <p class="meta">Based on real user testing with 3 NJ-NYC commuters (Nov 27-29, 2026). Visual evidence shows the journey-first redesign deployed to production.</p>
@@ -305,10 +324,10 @@
 
       <h3>4. Private Ask prototype and roadmap</h3>
       <p>Ask tries deterministic interpretation first. In the local opt-in prototype, a loopback-only Worker sends eligible question text and minimal prior-intent context to DeepSeek via OpenRouter, with zero-data-retention routing and collection denied. Saved commute records and timetables stay in the browser. The API key stays in a Worker secret. Ask validates the returned classification and falls back to deterministic assistance when AI is disabled, slow, unavailable, or returns an invalid result. AI interpretation does not change transit data labels.</p>
-      <p><strong>Release gates and future work.</strong> Build 5 is prepared for public release with deterministic Ask and the synthetic round trip. The main demo works independently of the MTA feed. The live MTA proof of concept covers a single subway service. Public AI requires a secured backend with abuse prevention, quotas, a budget cap, and a kill switch. Scheduled PATH and HBLR redistribution and verified live corridor coverage require operator approval or verified access. Disruption-aware alternatives, location alerts, platform information, and crowding remain future work. Fare commerce remains outside the product scope.</p>
+      <p><strong>Release gates and future work.</strong> Public Build 5 includes deterministic Ask and the synthetic round trip. The main demo works independently of the MTA feed. The live MTA proof of concept provides departure predictions for one subway service. Transfer and destination-arrival calculations are outside its scope. Public AI requires a secured backend with abuse prevention, quotas, a budget cap, and a kill switch. Scheduled PATH and HBLR redistribution and verified live corridor coverage require operator approval or verified access. Disruption-aware alternatives, location alerts, platform information, and crowding remain future work. Fare commerce remains outside the product scope.</p>
 
       <h3>5. Evidence and success measures</h3>
-      <p>Build 4 observations from three commuters are preserved in the showcase and build log. Before the Demo Day refinements, Build 5 passed manual browser checks for Commutes, Today, private Ask, and corrected scheduled transfer calculations. Final phone and unassisted visitor checks remain pending. Automated coverage includes persistence, shared journey calculations, Ask safety, and mocked Worker failures. These checks establish prototype behavior.</p>
+      <p>Build 4 observations from three commuters are preserved in the historical evidence and build log. Build 5 passed manual browser checks for the welcome screen, demo, commute setup, recurring round trips, and the conversation shared between Today and Ask. Earlier Build 5 checks also covered private Ask and corrected scheduled transfer calculations. Outside-user walkthrough and phone acceptance evidence are pending. Automated coverage includes persistence, shared journey calculations, Ask safety, and mocked Worker failures. These checks establish prototype behavior.</p>
       <p><strong>Proposed measures for the next round.</strong> Track whether riders can save a weekly round trip, find the relevant departure, and explain their available transfer time without help. Track whether Today and Ask agree on supported itineraries, whether incomplete schedules are labeled correctly, and how often private Ask falls back. Measure exact classification and response latency separately on synthetic cases. No Build 5 public usage baseline is available.</p>
 
       <h3>6. Unit economics and analytics</h3>
@@ -400,10 +419,13 @@
       <div class="log-entry">
         <h3>Build 5 · Ship.installer: Launch Ops, Rollback Check & 2-Min Video (Due Dec 7)</h3>
         <ul>
-          <li><strong>Release candidate:</strong> Added the two-choice welcome, instant synthetic round trip, and a shared Ask panel on Today and in the full Ask tab. Public deployment and final visitor verification are pending.</li>
-          <li><strong>Launch operations:</strong> The private Worker keeps the API key out of frontend code and reserves spend before inference. Public AI is disabled. Record the public release URL and Pages build logs, an unassisted visitor walkthrough, PostHog events and masked replay, spend-cap verification, and a timed rollback before submission. Confirm both qualifying push days in GitHub.</li>
-          <li><strong>Two-minute product video:</strong> Link or embed pending.</li>
-          <li><strong>Cost and time:</strong> Build 5 totals pending builder confirmation.</li>
+          <li><strong>Shipped:</strong> Two-choice welcome, instant synthetic round trip, recurring morning and evening journeys, and a shared Ask panel on Today and in the full Ask tab. Public Ask is deterministic. The DeepSeek prototype remains local.</li>
+          <li><strong>Development and validation:</strong> Fixed startup so imported timetable examples cannot bypass the welcome screen. Preserved returning visitors’ selections and corrected next-service-day wording. All 22 automated test entry points passed for the release commit <code>6fb8c1e</code>. The builder approved the welcome, demo, setup, recurring journeys, and shared Ask experience in Chrome.</li>
+          <li><strong>Deployment:</strong> Build 5 merged into <code>main</code> in <a href="https://github.com/building-with-ai-f26/ip2618-LinkWise/pull/2">PR #2</a> at <code>47c6283</code>. The builder confirmed that the <a href="app/">public GitHub Pages app</a> is working. Pages build-log evidence and confirmation of both qualifying push days are pending.</li>
+          <li><strong>Outside testing and analytics:</strong> Unassisted outside-user results and Build 5 PostHog event, masking, and opt-out evidence are pending.</li>
+          <li><strong>Rollback:</strong> Timed result pending.</li>
+          <li><strong>Two-minute product video:</strong> <a href="#demo-video">Video link pending</a>.</li>
+          <li><strong>API costs and development hours:</strong> Actual Build 5 spend and hours are pending builder confirmation. The private AI prototype’s $0.20 reservation ceiling is a limit on spend.</li>
         </ul>
       </div>
     </section>
