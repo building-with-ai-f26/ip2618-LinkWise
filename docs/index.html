@@ -222,7 +222,7 @@
     <header>
       <span class="eyebrow">NYU Stern · Building with AI · Fall 2026</span>
       <h1>LinkWise</h1>
-      <p class="tagline">LinkWise helps commuters understand their multi-leg transit connections with real-time and scheduled data.</p>
+      <p class="tagline">Your personal commute connection assistant.</p>
       <div class="cta-row">
         <a class="btn" href="app/" onclick="window.posthog && posthog.capture('clicked_try_product')">Try LinkWise →</a>
         <a class="btn btn-secondary" href="#live-demo">See the Product</a>
@@ -233,14 +233,20 @@
 
     <!-- DEMO / SCREENSHOT / VIDEO SHOWCASE -->
     <section id="live-demo">
-      <h2>Product Showcase (Prototype / Live App / 2-Min Video)</h2>
-      <p>
-        <strong>Current Status:</strong> Build 4 — LinkWise with journey-summary-first interface, guided sample journey, and evidence-based UX improvements from real user testing, live on GitHub Pages (also runs locally).<br />
-        <strong>Try it:</strong> <a href="app/">Open the live LinkWise app →</a> (served from this same site at <code>/app/</code>).
-      </p>
-      <p class="meta">
-        Build 4 is journey-first: departure time, final arrival, total duration, and "Your Connection" transfer details appear as the visual centerpiece. The countdown is demoted to a small 16px secondary element. Journey context is PRIMARY, countdown urgency is SECONDARY. App opens with a guided Monday demo showing a complete HBLR→PATH two-leg connection with clear DEMO badge. Honest DEMO/LIVE/MOCK labeling throughout.
-      </p>
+      <h2>See LinkWise in action</h2>
+      <p>When your commute takes more than one train, see what leaves next, how much time you have to change trains, and when you can expect to arrive based on the available data.</p>
+      <h3>Try the Build 5 experience</h3>
+      <p><a href="app/">Open LinkWise →</a> Create your own commute or start a ready-made NJ–NYC round trip. The demo takes you straight to Today and labels its simulated train times <strong>DEMO</strong>.</p>
+      <ul>
+        <li><strong>Today</strong> shows your active trip, next departure, transfer, and estimated arrival when the schedule supports it. Ask a quick question right below the trip.</li>
+        <li><strong>Commutes</strong> saves recurring round trips and weekday preferences in your browser. You can also restart the demo there.</li>
+        <li><strong>Ask</strong> helps you check a transfer or arrival and see your next feasible option after a missed train. The same conversation follows you between Today and Ask.</li>
+      </ul>
+      <p>Build 5 is the Demo Day release candidate. The public experience uses deterministic Ask. DeepSeek through OpenRouter remains a private, local opt-in prototype.</p>
+      <div id="explore">
+        <h3>Explore live MTA trains</h3>
+        <p><a href="app/#explore-mta">Open the standalone MTA technical demo →</a> See departures for one subway service when the official feed is fresh. The demo shows <strong>UNAVAILABLE</strong> when predictions are missing or stale and runs separately from NJ–NYC trip planning.</p>
+      </div>
       <h3>Build 4 Before/After Evidence</h3>
       <p class="meta">Based on real user testing with 3 NJ-NYC commuters (Nov 27-29, 2026). Visual evidence shows the journey-first redesign deployed to production.</p>
       <div class="shots">
@@ -277,42 +283,43 @@
       <h2>Living PRD (Product Requirements Document)</h2>
       <p class="meta">Updated every week as we test with real users and learn what works.</p>
 
-      <h3>0. Vision vs. Current Build Scope</h3>
-      <p><strong>Long-term vision:</strong> LinkWise will become a <strong>personalized NJ-NYC Connection Copilot</strong> — a conversational assistant that answers natural-language questions about transfers, disruptions, and missed trains. Future capabilities include: <em>"When's my next train if I miss this one?"</em> (disruption handling), <em>"Should I run for this connection?"</em> (transfer intelligence), and <em>"PATH is delayed, what's my backup?"</em> (alternative routing). This vision builds on the multi-leg journey awareness and transfer timing validated in Build 4 user testing, adding natural language interaction, location-triggered alerts, verified platform/track assignments, and expanded operator integrations beyond the current demo scope.</p>
-      <p><strong>Current build scope (Build 4 prototype):</strong> A journey-first connection assistant with personalized multi-leg tracking. Product positioning: <em>"Your personal commute connection assistant"</em> — focused on understanding transfers and journey timing. The rider saves commutes; the app features the one relevant upcoming journey (by day, recurrence, and mode) and offers a "My Commutes" drawer to view/edit/delete others. Build 4 supports three commute modes: <strong>arrive-by</strong>, <strong>fixed</strong>, and <strong>next available</strong>. All modes now show <strong>journey summary</strong> (next departure, final arrival, total duration) and <strong>"Your Connection" transfer details</strong> (arrival at transfer station, connecting train departure, time to transfer, comfort status). The countdown is a small 16px secondary element. Journey context is PRIMARY, countdown urgency is SECONDARY. App opens with a guided Monday demo showing Port Imperial→Hoboken HBLR + Hoboken→33rd PATH with clear <strong>DEMO</strong> badge. The demonstration uses a clearly-labeled synthetic <strong>DEMO</strong> dataset (simulated NJ corridor) and includes one working <strong>LIVE</strong> MTA example (Explore menu). Build 4 user testing (3 real NJ-NYC commuters, Nov 27-29) validated the multi-leg transfer concept and drove evidence-based UX improvements: (1) journey context before countdown urgency, (2) transfer details as centerpiece, (3) guided sample journey, (4) honest data labeling.</p>
-      <p><strong>Hosting, storage &amp; data labeling (v3):</strong> Static site on <strong>GitHub Pages</strong> (<code>/docs</code>); state in browser <strong>localStorage</strong> (no backend, no accounts, no database). Data sources are always labeled: <strong>LIVE</strong> (official keyless MTA GTFS-Realtime demo), <strong>SCHEDULED</strong> (real PATH/HBLR GTFS — used only on authorized local machines; the generated files are git-ignored pending NJ TRANSIT registration + PATH redistribution permission), <strong>DEMO</strong> (a clearly-labeled synthetic dataset that powers the full public arrive-by workflow without real restricted data), <strong>MOCK</strong> (illustrative), and <strong>UNAVAILABLE</strong>. Synthetic data is never presented as real, and no “live” times are fabricated. Security posture is documented in <a href="https://github.com/building-with-ai-f26/ip2618-LinkWise/blob/main/SECURITY.md">SECURITY.md</a>. <strong>Limitations:</strong> real published PATH/HBLR schedules stay local until redistribution is authorized; location alerts, verified platform/track, and crowding data remain out of scope.</p>
+      <h3>1. Product problem and target users</h3>
+      <p>LinkWise is for NJ-to-NYC commuters who regularly make a multi-leg trip. The initial audience includes NJ-resident NYU commuters who rely on PATH, Hudson–Bergen Light Rail, or NJ TRANSIT. Riders often have to check several schedules and calculate transfer time themselves. LinkWise brings a saved route, the next departure, and the time available to connect into one view.</p>
 
-      <h3>1. Target User & The Job to Be Done</h3>
-      <p><strong>Who is this for?</strong> NJ-resident NYU classmates and friends who commute into Manhattan via PATH, NJ Transit Rail, and Hudson-Bergen Light Rail. They ride the same routes daily and are reachable in person on campus, so I can watch them use it on a real morning or evening commute.</p>
-      <p><strong>The painful "Before" workflow:</strong> A door-to-door commute chains multiple operators and transfers. Riders check separate apps and schedules, do mental math on “can I still make it?”, and risk missing a tight connection — with no single, glanceable view of how long until their specific next train leaves.</p>
-      <p><strong>The "After" workflow with this product:</strong> The rider opens LinkWise, which already shows the right commute for right now, and sees one big countdown to their next train — with the exact station, direction, and operator. They tap “I'm on this train” to advance to the next leg, and if they miss one, the countdown simply rolls to the following departure.</p>
+      <h3>2. Build 5 user journey and requirements</h3>
+      <ol>
+        <li><strong>Start on Today.</strong> On a first visit without saved commutes, offer route setup or an immediate synthetic round trip. Keep the demo separate from saved journeys, expose both directions, and restore the last explicit demo or saved-journey selection on return. Without a previous choice, visitors with saved commutes open their regular Today view.</li>
+        <li><strong>Set up in Commutes.</strong> Save a one-way commute or a linked outbound and return journey. Choose active weekdays and timing preferences. The summary shows active days and groups consecutive days with matching preferences. All seven days remain available in Edit. Existing one-way journeys, planning modes, and preferences must survive edits and reloads.</li>
+        <li><strong>Check Today.</strong> Open the relevant commute for the day and time or select another saved journey. Show departure, connection, and estimated arrival details when supported. Keep journey information prominent and the countdown secondary, carrying forward the Build 4 design decision.</li>
+        <li><strong>Ask about the same journey.</strong> Check arrival or transfer timing, or ask what happens after missing a train. For missed departures, show the next feasible itinerary and arrival impact when the data supports both. Ask for clarification when necessary and explain unavailable timing. Offer missed-train, connection, arrival, and next-option shortcuts plus a text composer directly below the Today trip. Today and the full Ask tab share one transcript and composer.</li>
+      </ol>
+      <p><strong>Planning rules.</strong> Support fixed departure, next available, and arrive-by planning. The optional arrive-early buffer moves the arrive-by deadline earlier. The planner also accounts for the configured destination walk. A return leave-after preference sets the earliest departure. Transfer feasibility uses the scheduled arrival and onward departure with a four-minute minimum transfer time. Today and Ask use the same deterministic calculations. If a required leg arrival is missing, withhold the dependent connection and final arrival estimates.</p>
 
-      <h3>2. Scope & Explicit Non-Goals</h3>
+      <h3>3. Data provenance and privacy</h3>
       <ul>
-        <li><strong>In Scope (Core Workflow):</strong> Save named multi-leg commutes with recurring weekdays → dashboard suggests the relevant commute by day/time (manual switch available) → large per-second departure countdown with station/destination/direction/operator → tap to advance legs → roll to the next eligible departure when one passes. Commutes persist locally across refreshes; the countdown is driven through a single <code>ScheduleService</code> seam.</li>
-        <li><strong>In Scope (Real-API proof of concept — new in Build 2):</strong> One clearly-labeled <strong>“Live API Demo (MTA)”</strong> commute drives a <strong>real</strong> departure countdown from the official <strong>MTA GTFS-Realtime</strong> feed (Times Sq–42 St, 1 train, downtown/South Ferry-bound). It shows a <strong>LIVE / MOCK / UNAVAILABLE</strong> status and feed freshness. All PATH / NJ Transit / Hudson-Bergen Light Rail commutes remain illustrative MOCK and are labeled as such.</li>
-        <li><strong>Out of Scope #1:</strong> Live PATH / NJ Transit / HBLR data — those departure times are illustrative MOCK (no official, credential-free real-time feed is available for them; see “Why MTA” below). Only the labeled MTA demo is live.</li>
-        <li><strong>Out of Scope #2:</strong> Fare commerce — no fare payments, checkout baskets, or ticket wallets (removed from the FareLink concept this pivoted from).</li>
-        <li><strong>Out of Scope #3:</strong> Advanced real-time features — location-triggered alerts, verified platform/track assignments, crowding estimates, and seat/speed-vs-comfort recommendations are future-version features, not in this build.</li>
+        <li><strong>SCHEDULED</strong> uses published timetables for valid service dates on authorized local machines. PATH and HBLR timetable files stay out of Git and public assets pending operator permission.</li>
+        <li><strong>LIVE</strong> is reserved for verified fresh MTA GTFS-Realtime predictions in the standalone technical demo. The demo provides evidence for the realtime integration and stays separate from PATH and HBLR planning.</li>
+        <li><strong>DEMO</strong> uses synthetic schedules for the public sample workflow. <strong>MOCK</strong> identifies illustrative data. <strong>UNAVAILABLE</strong> identifies missing, stale, out-of-date, or unusable data.</li>
       </ul>
+      <p>GitHub Pages serves the Product Page and browser app. Saved commutes stay in browser storage. Ask renders conversation text safely. PostHog replay masks commuter inputs and conversation content, supports recording opt-out, and excludes raw Ask questions from event properties. <a href="https://github.com/building-with-ai-f26/ip2618-LinkWise/blob/main/SECURITY.md">Read the project security policy →</a></p>
 
-      <h3>3. How It Works Under the Hood & Riskiest Assumption (Week 2+)</h3>
-      <p><strong>Biggest technical risk:</strong> <em>Real-time transit data availability and reliability.</em> Live feeds can be unreachable, CORS-blocked, stale, empty, or rate-limited — and for our actual corridor, <strong>PATH has no official public real-time feed</strong> and <strong>NJ Transit’s is gated behind registration</strong> (verified during Build 2). If the countdown ever showed a confidently-wrong “next train,” the product would lose trust.</p>
-      <p><strong>How this integration tests that risk:</strong> We integrated the one official, credential-free, CORS-enabled real-time feed we could verify — <strong>MTA GTFS-Realtime</strong> — and built the UI to be honest about data provenance: a <strong>LIVE</strong> badge with feed-age only when a fresh response parses successfully, an explicit <strong>UNAVAILABLE</strong> state (with reason) on failure/stale/empty responses instead of guessing, and <strong>MOCK</strong> labels everywhere else. This proves the end-to-end real-API path (fetch → parse → freshness-check → countdown) and the failure handling that any future PATH/NJT integration will need.</p>
-      <p><strong>Why MTA as the proof of concept (and why PATH/NJT remain future work):</strong> Build 2 needs one <em>reliable, working</em> real API without paid services or app-embedded credentials. PATH’s official GTFS has no linked real-time feed and its static schedule was expired/CORS-blocked; NJ Transit’s API requires an account/token and its HBLR real-time coverage was unverifiable. MTA’s GTFS-Realtime is official, <strong>key-free</strong>, and returns <code>access-control-allow-origin: *</code>, so it works directly from a static page. It’s a <em>technical</em> proof of concept for the real-time countdown; swapping in PATH/NJT later is a <code>ScheduleService</code>-only change once an accessible feed exists.</p>
-      <p><strong>Full user action tested:</strong> On the dashboard the rider selects the “Live API Demo (MTA)” commute → the app fetches and parses the live MTA feed → a large per-second countdown shows the <em>actual</em> next downtown 1-train departure from Times Sq–42 St (station, line, direction, next + following), labeled LIVE with feed freshness → a <code>viewed_live_countdown</code> PostHog event is captured. If the feed fails, the same action yields a clear UNAVAILABLE state.</p>
-      <p><strong>Architecture &amp; data flow:</strong> <code>ScheduleService</code> is still the single data seam. MOCK legs read bundled schedules from <code>docs/app/data/mock_schedule.json</code>; the one <code>"live": true</code> service instead calls <code>ScheduleService.refreshLive()</code> → <code>fetch(MTA GTFS-Realtime)</code> → a dependency-free protobuf decoder (<code>parseMtaDepartures</code>) extracts the FeedHeader timestamp and this stop’s departures → a freshness check (reject if older than 90s) → results feed the existing countdown engine unchanged. A ~25s background poll refreshes live data; the 1-second tick is shared with mock legs. No server and <strong>no Cloudflare Worker were needed</strong> (the MTA feed is CORS-enabled). The real-data adapter is covered by a focused test against a captured feed fixture (<code>tests/schedule_logic.test.js</code>, <code>tests/fixtures/mta_gtfs_123.pb</code>).</p>
-      <p><strong>Estimated cost per API request:</strong> <strong>$0.00</strong> — the MTA GTFS-Realtime feed is free and requires no API key; requests go directly from the browser with no server or paid proxy. The only “cost” is bandwidth (~70–105 KB per poll, roughly every 25s while the live commute is open).</p>
+      <h3>4. Private Ask prototype and roadmap</h3>
+      <p>Ask tries deterministic interpretation first. In the local opt-in prototype, a loopback-only Worker sends eligible question text and minimal prior-intent context to DeepSeek via OpenRouter, with zero-data-retention routing and collection denied. Saved commute records and timetables stay in the browser. The API key stays in a Worker secret. Ask validates the returned classification and falls back to deterministic assistance when AI is disabled, slow, unavailable, or returns an invalid result. AI interpretation does not change transit data labels.</p>
+      <p><strong>Release gates and future work.</strong> Build 5 is prepared for public release with deterministic Ask and the synthetic round trip. The main demo works independently of the MTA feed. The live MTA proof of concept covers a single subway service. Public AI requires a secured backend with abuse prevention, quotas, a budget cap, and a kill switch. Scheduled PATH and HBLR redistribution and verified live corridor coverage require operator approval or verified access. Disruption-aware alternatives, location alerts, platform information, and crowding remain future work. Fare commerce remains outside the product scope.</p>
 
-      <h3>4. Unit Economics & Analytics Snapshot (Updated Weekly)</h3>
+      <h3>5. Evidence and success measures</h3>
+      <p>Build 4 observations from three commuters are preserved in the showcase and build log. Before the Demo Day refinements, Build 5 passed manual browser checks for Commutes, Today, private Ask, and corrected scheduled transfer calculations. Final phone and unassisted visitor checks remain pending. Automated coverage includes persistence, shared journey calculations, Ask safety, and mocked Worker failures. These checks establish prototype behavior.</p>
+      <p><strong>Proposed measures for the next round.</strong> Track whether riders can save a weekly round trip, find the relevant departure, and explain their available transfer time without help. Track whether Today and Ask agree on supported itineraries, whether incomplete schedules are labeled correctly, and how often private Ask falls back. Measure exact classification and response latency separately on synthetic cases. No Build 5 public usage baseline is available.</p>
+
+      <h3>6. Unit economics and analytics</h3>
       <div class="grid-2">
         <div class="stat-box">
-          <div class="stat-label">Cumulative Build Spend</div>
-          <div class="stat-value" style="font-size:15px;line-height:1.4"><strong>Cumulative build spend: $20.00</strong> — one monthly Claude subscription allocated to LinkWise development during the course period beginning October 27, 2026; LinkWise is a primary use of that subscription (used via Pi, Claude subscription OAuth login, ~4 development days/week). <strong>Additional API charges: $0</strong> (no separate API credits purchased). <strong>GitHub Pages hosting: $0. Incremental AI inference cost per user run: $0</strong> (subscription-covered, not metered per use). Pi's own session logs separately estimate ≈$103 in “API-equivalent” token value across Build 1–3 (≈$55 for Build 3) — this is <strong>not</strong> money actually spent; it is a harness estimate of what the same tokens would cost at list API prices, useful only for relative effort comparison.</div>
+          <div class="stat-label">Recorded Build 1–4 Spend</div>
+          <div class="stat-value" style="font-size:15px;line-height:1.4">$20.00 for the Claude subscription allocated to development. The weekly log preserves historical harness estimates separately. Build 5 spend and hours are pending confirmation.</div>
         </div>
         <div class="stat-box">
-          <div class="stat-label">Est. Cost Per User Run</div>
-          <div class="stat-value">$0.00 — free MTA feed, no key, no server</div>
+          <div class="stat-label">Product Running Cost</div>
+          <div class="stat-value" style="font-size:15px;line-height:1.4">The public app has no metered inference. The MTA feed requires no API key. The private AI pilot makes metered requests under a $0.20 local spending ceiling. The ceiling is a limit on reserved spend.</div>
         </div>
         <div class="stat-box">
           <div class="stat-label">User Evidence (Analytics from Build 2)</div>
@@ -393,9 +400,10 @@
       <div class="log-entry">
         <h3>Build 5 · Ship.installer: Launch Ops, Rollback Check & 2-Min Video (Due Dec 7)</h3>
         <ul>
-          <li><strong>Launch Ops & Safety:</strong> [Verified no exposed keys, set spend cap, tested 2-minute rollback]</li>
-          <li><strong>2-Minute Video & Final Polish:</strong> [Link/embed above]</li>
-          <li><strong>Cost & time this week:</strong> $[0.00] · [0] hours</li>
+          <li><strong>Release candidate:</strong> Added the two-choice welcome, instant synthetic round trip, and a shared Ask panel on Today and in the full Ask tab. Public deployment and final visitor verification are pending.</li>
+          <li><strong>Launch operations:</strong> The private Worker keeps the API key out of frontend code and reserves spend before inference. Public AI is disabled. Record the public release URL and Pages build logs, an unassisted visitor walkthrough, PostHog events and masked replay, spend-cap verification, and a timed rollback before submission. Confirm both qualifying push days in GitHub.</li>
+          <li><strong>Two-minute product video:</strong> Link or embed pending.</li>
+          <li><strong>Cost and time:</strong> Build 5 totals pending builder confirmation.</li>
         </ul>
       </div>
     </section>

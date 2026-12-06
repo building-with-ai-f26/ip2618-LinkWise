@@ -25,10 +25,11 @@ const RECOMMENDED_COMFORT_MIN = 7;
 
 let SCHEDULE = null;          // raw mock schedule document
 let commutes = [];            // user commutes (persisted)
-let activeCommuteId = null;   // currently shown commute (session)
+let activeCommuteId = null;   // currently shown commute
 let activeLegIndex = 0;       // which leg of the active commute is in focus
 let legBoarded = [];          // per-leg boarded train {when, arr} captured as the rider advances
 let tickHandle = null;        // setInterval handle for the 1s countdown
+let activeTab = 'today';      // Build 5 Phase 2: 'today' | 'commutes' | 'ask' -- navigation shell only
 
 // ---- Robust helpers: never fail silently -----------------------------------
 
@@ -50,10 +51,11 @@ function showFatalError(err) {
     const wrap = document.querySelector('.wrap') || document.body;
     wrap.insertBefore(banner, wrap.firstChild);
   }
-  banner.innerHTML =
-    '<strong>LinkWise couldn\u2019t load.</strong> ' +
-    String(err && err.message ? err.message : err) +
-    '<br><span style="opacity:.85">Fix: run <code>python3 -m http.server</code> from the <code>app/</code> folder and hard-refresh (Cmd/Ctrl+Shift+R).</span>';
+  banner.innerHTML = '<strong role="alert">LinkWise couldn’t load its trip data.</strong><br>' +
+    '<button type="button" class="btn">Reload LinkWise</button>';
+  banner.querySelector?.('button')?.addEventListener('click', () => window.location.reload());
+  const dashboard = document.getElementById('dashboard');
+  if (dashboard) dashboard.textContent = '';
 }
 
 const esc = s => String(s).replace(/[&<>"']/g, c =>
@@ -89,6 +91,10 @@ function checkStorageAvailable() {
 //  ScheduleService — the ONLY place that knows about the data source.
 //  Replace the internals here to connect a real PATH / NJT / HBLR API later.
 // ===========================================================================
+
+function feedTimestampIsFresh(feedTs, maxAge = 120) {
+  return Number.isFinite(feedTs) && Math.abs(Date.now() / 1000 - feedTs) <= maxAge;
+}
 
 const ScheduleService = {
   doc: null,
@@ -177,7 +183,13 @@ const ScheduleService = {
   // Live cache keyed by serviceId:
   //   { status: 'loading'|'live'|'unavailable', reason, departures:[{when,route,epoch}], feedTs, fetchedAt }
   _liveCache: {},
-  liveState(serviceId) { return this._liveCache[serviceId] || { status: 'loading' }; },
+  liveState(serviceId) {
+    const state = this._liveCache[serviceId] || { status: 'loading' };
+    if (state.status === 'live' && !feedTimestampIsFresh(state.feedTs, this.service(serviceId)?.maxFeedAgeSeconds)) {
+      return { ...state, status: 'unavailable', reason: 'live feed timestamp unavailable or stale', departures: [] };
+    }
+    return state;
+  },
 
   // Fetch + parse the real MTA feed for a live service, updating the cache.
   // Never throws: any failure sets status 'unavailable' with a reason.
@@ -199,10 +211,8 @@ const ScheduleService = {
     } catch (e) {
       return set({ status: 'unavailable', reason: 'could not parse GTFS-Realtime feed', departures: [] });
     }
-    const nowS = Date.now() / 1000;
-    const maxAge = svc.maxFeedAgeSeconds || 120;
-    if (parsed.feedTs && (nowS - parsed.feedTs) > maxAge) {
-      return set({ status: 'unavailable', reason: 'live feed is stale', feedTs: parsed.feedTs, departures: [] });
+    if (!feedTimestampIsFresh(parsed.feedTs, svc.maxFeedAgeSeconds)) {
+      return set({ status: 'unavailable', reason: 'live feed timestamp unavailable or stale', feedTs: parsed.feedTs, departures: [] });
     }
     const future = parsed.departures
       .filter(d => d.epoch * 1000 >= Date.now() - 15000) // allow 15s grace
@@ -586,6 +596,9 @@ function loadCommutes() {
 
   let changed = !Array.isArray(saved) || migrated;
   for (const s of ScheduleService.sampleCommutes) {
+    // Bundled timetable samples are examples, not commutes the visitor saved.
+    // Keep previously saved records and seed only the legacy demo entries.
+    if (!isDemoCommute(s)) continue;
     if (seeded.includes(s.id)) continue;             // already seeded once — never again
     if (!commutes.some(c => c.id === s.id)) { commutes.push(sampleToCommute(s)); }
     seeded.push(s.id);
@@ -602,7 +615,6 @@ function loadCommutes() {
 function saveCommutes() {
   try {
     localStorage.setItem(COMMUTES_KEY, JSON.stringify(commutes));
-    showToast('✓ Saved', 'success');
   } catch (e) {
     if (e.name === 'QuotaExceededError') {
       showToast('⚠ Storage full — delete old commutes to free space', 'error');
@@ -610,7 +622,10 @@ function saveCommutes() {
       showToast('Save failed · Check storage settings', 'error');
     }
     console.error('[LinkWise] saveCommutes failed:', e);
+    return false;
   }
+  showToast('✓ Saved', 'success');
+  return true;
 }
 
 function randId(prefix) {
@@ -643,15 +658,99 @@ function suggestCommuteId(now) {
     const score = (plan.isToday ? 0 : 1e15) + (plan.isToday ? specificity * 1e12 : 0) + msAway;
     if (!best || score < best.score) best = { id: c.id, score };
   }
-  return best ? best.id : (userCommutes[0] ? userCommutes[0].id : (commutes[0] ? commutes[0].id : null));
+  return best?.id || userCommutes[0]?.id || commutes.find(c => c.id !== 'live_api_demo')?.id || null;
 }
 
 // ===========================================================================
 //  Rendering
 // ===========================================================================
 
+let mtaTechnicalDemo = null;
+const STARTUP_CHOICE_KEY = 'linkwise.startup-choice';
+const DEMO_VISITED_KEY = 'linkwise.demo-visited';
+const DEMO_DAYS = [0, 1, 2, 3, 4, 5, 6];
+const DEMO_ROUND_TRIP_ID = 'demo_day_round_trip';
+const demoRoundTrip = ['outbound', 'return'].map(direction => ({
+  id: 'demo_day_' + direction,
+  roundTripId: DEMO_ROUND_TRIP_ID,
+  name: direction === 'outbound' ? 'Demo commute to New York' : 'Demo commute to New Jersey',
+  demo: true,
+  recurringDays: DEMO_DAYS,
+  scheduleMode: 'next_available',
+  walkMinutes: 0,
+  legs: [1, 2].map(number => ({ serviceId: 'demo_day_' + direction + '_' + number, preferredTime: 'next' }))
+}));
+
+function addDemoRoundTripSchedule() {
+  // Invented all-day service for the guided example, including weekends.
+  // Separate IDs keep this from replacing real or existing demo schedules.
+  const routes = [
+    ['HBLR', 'hblr_port_imperial', 'hblr_hoboken', 'Toward Hoboken', 'Light Rail', 0, 12],
+    ['PATH', 'path_hoboken', 'path_33rd', 'Toward 33rd Street', 'PATH', 18, 20],
+    ['PATH', 'path_33rd', 'path_hoboken', 'Toward Hoboken', 'PATH', 8, 20],
+    ['HBLR', 'hblr_hoboken', 'hblr_port_imperial', 'Toward Port Imperial', 'Light Rail', 14, 12]
+  ];
+  const start = '20250101', end = '20301231';
+  ScheduleService.addScheduledDoc({
+    _meta: { dataBasis: 'demo', serviceStart: start, serviceEnd: end },
+    services: demoRoundTrip.flatMap(c => c.legs).map(({ serviceId }, i) => {
+      const [operator, origin, destination, direction, line, offset, duration] = routes[i];
+      return {
+        id: serviceId, operator, origin, destination, direction, line,
+        dataBasis: 'demo', demoOnly: true,
+        calendars: { daily: { days: DEMO_DAYS, start, end, add: [], except: [] } },
+        trips: Array.from({ length: 72 }, (_, n) => {
+          const depMin = n * 20 + offset;
+          return { cal: 'daily', depMin, arrMin: depMin + duration };
+        })
+      };
+    })
+  });
+}
+
+function startDemoCommute(direction = 0) {
+  activateCommute(demoRoundTrip[direction].id);
+  switchTab('today');
+  el('countdown').focus();
+}
+
+function readStartupChoice() {
+  try { return localStorage.getItem(STARTUP_CHOICE_KEY); } catch { return null; }
+}
+
+function rememberStartupChoice(choice) {
+  try {
+    if (choice === null) localStorage.removeItem(STARTUP_CHOICE_KEY);
+    else localStorage.setItem(STARTUP_CHOICE_KEY, choice);
+  } catch { /* still usable for this visit */ }
+}
+
+function initialCommuteId(now, choice) {
+  const saved = commutes.filter(c => !isDemoCommute(c));
+  if (demoRoundTrip.some(c => c.id === choice) || saved.some(c => c.id === choice)) return choice;
+  if (saved.length) return suggestCommuteId(now);
+  // Honor opt-ins saved by the first Demo Day preview.
+  try {
+    if (!choice && localStorage.getItem(DEMO_VISITED_KEY) === 'true') return demoRoundTrip[0].id;
+  } catch { /* storage unavailable */ }
+  return null;
+}
+
+function beginWelcomeSetup() {
+  rememberStartupChoice('create');
+  switchTab('commutes');
+  openRoundTripSetup(null);
+}
+
+function mtaDemoForLocation(hash) {
+  if (hash !== '#explore-mta') return null;
+  const demo = ScheduleService.sampleCommutes.find(sample => sample.id === 'live_api_demo');
+  return demo?.legs?.length === 1 && ScheduleService.isLive(demo.legs[0].serviceId) ? sampleToCommute(demo) : null;
+}
+
 function activeCommute() {
-  return commutes.find(c => c.id === activeCommuteId) || null;
+  return mtaTechnicalDemo || demoRoundTrip.find(c => c.id === activeCommuteId) ||
+    commutes.find(c => c.id === activeCommuteId) || null;
 }
 
 // Resolve the chosen departure for a leg: the next departure at/after its
@@ -853,11 +952,34 @@ function commutePlan(commute, now) {
       return Object.assign({ feasible: true, date, isToday: d === 0, board: b.when, finalArrive: null, plan: null }, base);
     }
     // next_available
+    // BUG FIX (Phase 3 final data correction, Issue 2 root cause): when
+    // d === 0, ScheduleService.upcomingDepartures(leg0, now) searches its OWN
+    // multi-day window (default lookaheadDays: 7) and happily returns a
+    // departure on a LATER day if none remain today -- so `deps.length` being
+    // non-empty did NOT mean a departure exists TODAY. Combined with the
+    // `isToday: d === 0` label below, this wrongly reported a tomorrow (or
+    // later) departure as "today" (found via findReturnCommute()'s new
+    // recurrence check: a morning-only commute whose last today departure had
+    // already passed was still reported isToday:true, with `board` actually
+    // being tomorrow's train). Constraining the d === 0 lookup to
+    // lookaheadDays: 0 makes it correctly report "nothing left today" and let
+    // the outer day loop (d = 1, 2, ...) find the real next day -- which
+    // already correctly sets isToday: false.
+    // Phase 4 (Commutes screen): an OPTIONAL, purely additive `departAfter`
+    // ("HH:MM") preference -- e.g. the weekly schedule's evening "leave at or
+    // after 5:00 PM" target. Absent on every pre-existing saved commute, so
+    // behavior for all of them is completely unchanged. When present, it's
+    // applied as a recurring per-day floor via the EXISTING afterTime option
+    // (already supported by ScheduleService.upcomingDepartures/_schedUpcoming)
+    // -- not a new lookup mechanism, and not a rewrite of the journey engine.
+    const afterTime = (typeof commute.departAfter === 'string' && toMinutes(commute.departAfter) != null) ? commute.departAfter : null;
     const deps = ScheduleService.isLive(leg0)
       ? legDepartures(commute.legs[0], now)
-      : ScheduleService.upcomingDepartures(leg0, d === 0 ? now : midnightOf(date));
+      : ScheduleService.upcomingDepartures(leg0, d === 0 ? now : midnightOf(date), d === 0
+          ? Object.assign({ lookaheadDays: 0 }, afterTime ? { afterTime } : null)
+          : (afterTime ? { afterTime } : undefined));
     if (!deps.length) continue;
-    return Object.assign({ feasible: true, date, isToday: true, board: deps[0].when, finalArrive: null, plan: null }, base);
+    return Object.assign({ feasible: true, date, isToday: d === 0, board: deps[0].when, finalArrive: null, plan: null }, base);
   }
   return Object.assign({
     feasible: false,
@@ -1121,20 +1243,44 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
   const firstDep = sel.deps && sel.deps[0];
   if (!firstDep) return null;
 
-  // For arrive_by mode, use the existing comprehensive journey breakdown
+  // For arrive_by mode, use the existing comprehensive journey breakdown.
+  // BUG FIX (Part 1 Validation 2): this previously read `c.walk`, a field
+  // that does not exist on any real persisted commute (the actual field,
+  // set by the onboarding "Walking time (min)" input, is `walkMinutes`) --
+  // so a rider's own validated walking estimate was silently discarded and
+  // `journeyBreakdown` always fell back to 0. Fixed to read the real field
+  // via the existing commuteWalkMinutes() helper.
   if (mode === 'arrive_by' && sel.plan && sel.plan.feasible) {
-    const bd = journeyBreakdown(c, sel.plan, c.walk);
+    const walkMin = commuteWalkMinutes(c);
+    const bd = journeyBreakdown(c, sel.plan, walkMin);
     if (bd) {
+      const [firstLeg, secondLeg] = bd.legs;
+      const firstTransfer = bd.transfers[0];
+      const transferMin = firstTransfer?.waitMin ?? null;
       return {
         mode: 'arrive_by',
         firstDep: bd.departure,
+        firstArr: firstLeg.arr,
+        secondDep: secondLeg?.dep ?? null,
+        secondArr: secondLeg?.arr ?? null,
+        transferStation: firstTransfer?.station ?? null,
+        transferMin,
+        comfortable: transferMin !== null && transferMin >= RECOMMENDED_COMFORT_MIN,
+        tight: transferMin !== null && transferMin >= MIN_TRANSFER_BUFFER_MIN && transferMin < RECOMMENDED_COMFORT_MIN,
         finalArr: bd.destArrive,
         totalMin: bd.totalMin,
         transitMin: bd.transitMin,
         legs: bd.legs,
         transfers: bd.transfers,
         breakdown: bd,
-        hasFullData: true
+        hasFullData: true,
+        // Part 1 Validation 2: explicitly distinguish "arrived at the
+        // station" from "arrived at your actual destination" -- true
+        // whenever no validated/user-provided walking estimate exists
+        // (walkMin === 0), so finalArr must never be presented as if it
+        // were an office/classroom arrival without onward travel.
+        arrivalIsStationOnly: !(walkMin > 0),
+        reachStation: bd.reachStation
       };
     }
   }
@@ -1143,19 +1289,57 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
   if (c.legs.length >= 2) {
     const leg0Info = ScheduleService.describeService(c.legs[0].serviceId);
     const leg1Info = ScheduleService.describeService(c.legs[1].serviceId);
-    
-    // Get second leg departure options
-    const sel1 = selectLegDepartures(c, 1, now);
-    const secondDep = sel1.deps && sel1.deps[0];
-    
-    if (firstDep.arr && secondDep && secondDep.when) {
-      // We have both legs' timing - calculate full journey
+
+    // BUG FIX (Phase 3 final data correction, Issue 1): MOCK services never
+    // carry an arrival time at all -- ScheduleService.upcomingDepartures()
+    // only returns {serviceId, hhmm, when} for plain MOCK services (no
+    // dataBasis), with no `.arr` field, by design (hand-entered departure
+    // times only). Previously, when firstDep.arr was missing, execution fell
+    // all the way through to the SINGLE-LEG fallback at the bottom of this
+    // function, which (a) wrongly set singleLeg:true for a commute that
+    // actually has 2+ legs -- hiding every leg after the first from the
+    // timeline -- and (b) substituted the DEPARTURE time as the "final
+    // arrival" (`firstDep.arr || firstDep.when`), rendering an identical
+    // departure/arrival time as if it were real data. Fixed: return an
+    // explicit, honest "arrival unavailable" result that identifies EVERY
+    // real leg (so the full timeline still renders all of them) and names
+    // exactly which schedule information is missing, instead of fabricating
+    // or hiding data. (Checked BEFORE computing secondDep: without a first-leg
+    // arrival there is no valid anchor for a transfer-aware lookup anyway.)
+    if (!firstDep.arr) {
+      return {
+        mode: mode,
+        firstDep: firstDep.when,
+        firstArr: null,
+        finalArr: null,
+        totalMin: null,
+        hasFullData: false,
+        arrivalUnavailable: true,
+        arrivalUnavailableReason: `${leg0Info ? esc(leg0Info.operatorShort) : 'This service'}’s MOCK schedule lists departure times only — no published arrival time, so the connection and final arrival can’t be calculated.`,
+        legs: c.legs.map(l => ScheduleService.describeService(l.serviceId)),
+        arrivalIsStationOnly: true
+      };
+    }
+
+    // Get second leg departure options. Before the rider has boarded leg 0,
+    // selectLegDepartures() intentionally anchors leg 1 on the DEVICE CLOCK
+    // (it answers "what would the live countdown show for leg 2 right now",
+    // correct for that purpose) -- but that is NOT chronologically valid
+    // for a full-journey PREVIEW: it can return a leg-2 departure that is
+    // sooner than, and unrelated to, leg 0's actual scheduled arrival
+    // (found via real SCHEDULED-data testing: an evening PATH arriving
+    // Hoboken 17:19 was paired with an HBLR departing 17:01 -- before the
+    // rider could possibly arrive). For this preview we instead anchor leg
+    // 1 on leg 0's own scheduled arrival, using the SAME transfer-aware,
+    // buffer-respecting lookup already used once the rider HAS boarded, so
+    // the result is always a real, chronologically valid chain.
+    const [secondDep] = ScheduleService.onwardDepartures(c.legs[1].serviceId, firstDep.arr,
+      { minBufferMin: MIN_TRANSFER_BUFFER_MIN, lookaheadDays: 2 });
+    if (secondDep?.when) {
       const transferMin = Math.round((secondDep.when - firstDep.arr) / 60000);
-      
-      // Final arrival: use second leg's arrival if available, otherwise use departure as approximation
-      const finalArr = secondDep.arr || secondDep.when;
-      const totalMin = Math.round((finalArr - firstDep.when) / 60000);
-      
+      const finalArr = c.legs.length === 2 ? secondDep.arr ?? null : null;
+      const totalMin = finalArr ? Math.round((finalArr - firstDep.when) / 60000) : null;
+
       // Transfer comfort assessment
       const comfortable = transferMin >= RECOMMENDED_COMFORT_MIN;
       const tight = transferMin < RECOMMENDED_COMFORT_MIN && transferMin >= MIN_TRANSFER_BUFFER_MIN;
@@ -1172,7 +1356,12 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
         transferMin: transferMin,
         comfortable: comfortable,
         tight: tight,
-        hasFullData: !!(secondDep.arr), // true if we have actual final arrival, not approximation
+        hasFullData: Boolean(finalArr),
+        // Part 1 Validation 2: fixed/next_available mode has no walking-time
+        // concept at all -- finalArr is always the last leg's STATION
+        // arrival, never a destination arrival. Always true here.
+        arrivalIsStationOnly: true,
+        reachStation: finalArr,
         leg0Info: leg0Info,
         leg1Info: leg1Info
       };
@@ -1194,15 +1383,25 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
     }
   }
 
-  // Single-leg journey or insufficient data
+  // Single-leg journey or insufficient data. No walking-time concept here
+  // either -- always a station arrival (Part 1 Validation 2).
+  // BUG FIX (Phase 3 final data correction, Issue 1): this fallback is only
+  // reachable for a GENUINE single-leg commute now (the 2+-leg branch above
+  // always returns on its own). Never substitute the departure time for the
+  // final arrival when the arrival is simply unknown (e.g. MOCK data) --
+  // report it honestly instead.
   return {
     mode: mode,
     firstDep: firstDep.when,
     firstArr: firstDep.arr,
-    finalArr: firstDep.arr || firstDep.when,
+    finalArr: firstDep.arr || null,
     totalMin: firstDep.arr ? Math.round((firstDep.arr - firstDep.when) / 60000) : null,
     hasFullData: !!firstDep.arr,
-    singleLeg: true
+    singleLeg: true,
+    arrivalIsStationOnly: true,
+    reachStation: firstDep.arr || null,
+    arrivalUnavailable: !firstDep.arr,
+    arrivalUnavailableReason: firstDep.arr ? undefined : 'This service\u2019s schedule lists departure times only \u2014 no published arrival time is available.'
   };
 }
 
@@ -1210,31 +1409,51 @@ function calculateJourneyMetrics(c, activeLegIndex, now) {
 // featured journey itself is shown by the countdown below.
 function renderDashboard() {
   const box = el('dashboard');
+  if (mtaTechnicalDemo) {
+    box.innerHTML = `<section class="welcome">
+      <h2>MTA feed technical demo</h2>
+      <p class="welcome-note">This standalone subway example uses the official MTA GTFS-Realtime feed. Your saved commutes are separate.</p>
+      <a href="./">Back to LinkWise</a>
+    </section>`;
+    return;
+  }
   const userCommutes = commutes.filter(c => !isDemoCommute(c));
   
-  // Welcome screen for first-time visitors
+  const commute = activeCommute();
+  if (commute?.roundTripId === DEMO_ROUND_TRIP_ID) {
+    const isReturn = commute === demoRoundTrip[1];
+    box.innerHTML = `<p class="demo-note">Demo commute · Simulated train times</p><div class="demo-actions">
+      <button class="btn btn-ghost" id="demoDirectionBtn">${isReturn ? 'Show outbound trip' : 'Show return trip'}</button>
+      <button class="btn btn-ghost" id="changeCommuteBtn">Change commute</button>
+    </div>`;
+    el('demoDirectionBtn').addEventListener('click', () => startDemoCommute(isReturn ? 0 : 1));
+    el('changeCommuteBtn').addEventListener('click', () => {
+      switchTab('commutes');
+      el('navCommutesBtn').focus();
+    });
+    return;
+  }
+
   if (userCommutes.length === 0) {
     box.innerHTML = `
-      <div class="welcome">
-        <h1>LinkWise</h1>
-        <p class="welcome-lead">Understand your multi-leg transit connections. See departure times, arrivals, total duration, and transfers in one view.</p>
+      <section class="welcome">
+        <p class="welcome-brand">LinkWise</p>
+        <h2>Your NJ–NYC commute, made easier.</h2>
+        <p class="welcome-lead">Stop guessing when to leave or whether you'll make your connection. Plan your trains, track your transfer time, and know what to do if you miss one.</p>
         <div class="welcome-actions">
-          <button class="btn btn-primary" id="welcomeSampleBtn">Try a sample journey</button>
-          <button class="btn btn-ghost" id="welcomeExploreBtn">Explore live MTA data</button>
+          <button type="button" class="btn btn-primary" id="welcomeSampleBtn" aria-describedby="welcomeDemoHint">
+            Try a demo commute
+            <span class="welcome-action-hint" id="welcomeDemoHint" aria-hidden="true">See how LinkWise works in seconds</span>
+          </button>
+          <button type="button" class="btn btn-ghost" id="welcomeCreateBtn" aria-describedby="welcomeCreateHint">
+            Create my commute
+            <span class="welcome-action-hint" id="welcomeCreateHint" aria-hidden="true">Set up your own NJ–NYC journey</span>
+          </button>
         </div>
-        <p class="welcome-note">
-          <strong>Demo vs Live:</strong> Sample journey uses simulated NJ corridor data for demonstration. Live MTA feed shows real-time subway predictions.
-        </p>
-      </div>`;
-    el('welcomeSampleBtn').addEventListener('click', function() {
-      // "Try a sample journey" pre-fills the Port Imperial → Hoboken → 33rd St demo route
-      openSampleJourney();
-    });
-    el('welcomeExploreBtn').addEventListener('click', function() {
-      // "Explore live MTA data" directly opens the MTA LIVE demo
-      activateCommute('live_api_demo');
-    });
-    
+        <a class="explore-mta-link" href="./?view=mta#explore-mta">Explore live MTA trains</a>
+      </section>`;
+    el('welcomeCreateBtn').addEventListener('click', beginWelcomeSetup);
+    el('welcomeSampleBtn').addEventListener('click', () => startDemoCommute());
     // Show storage warning if unavailable
     if (!checkStorageAvailable()) {
       const warn = document.createElement('div');
@@ -1244,29 +1463,24 @@ function renderDashboard() {
     }
     return;
   }
-  
-  // Returning user: show dashboard
-  const c = activeCommute();
-  const featuredName = c ? esc(c.name) : 'No journey selected';
-  box.innerHTML = `
-    <div class="top-bar">
-      <button class="pill-btn" id="commutesBtn" aria-haspopup="true">
-        <span class="pill-ic">☰</span><span class="pill-tx">My Commutes</span>
-      </button>
-      <button class="pill-btn ghost" id="exploreBtn">Explore</button>
-    </div>
-    <div class="featured-label">Featured journey · <strong>${featuredName}</strong></div>`;
-  el('commutesBtn').addEventListener('click', openCommutesDrawer);
-  el('exploreBtn').addEventListener('click', openExploreDrawer);
+
+  const ambiguous = ambiguousCommutes(new Date());
+  if (ambiguous.length >= 2) {
+    const names = ambiguous.map(c => esc(c.name)).join(', ');
+    box.innerHTML = `<div class="cx-ambiguous-note">Multiple saved commutes match right now (${names}). Showing one below -- open <strong>Commutes</strong> to confirm which is featured.</div>`;
+  } else {
+    box.innerHTML = '';
+  }
 }
 
-// ---- My Commutes / Explore drawers -----------------------------------------
+// ---- Legacy My Commutes drawer -----------------------------------------
 
 function openDrawer() { el('drawer').classList.add('open'); }
 function closeDrawer() { el('drawer').classList.remove('open'); }
 
 function activateCommute(id) {
   activeCommuteId = id;
+  rememberStartupChoice(id);
   activeLegIndex = 0;
   legBoarded = [];
   closeDrawer();
@@ -1305,7 +1519,6 @@ function renderCommutesDrawer() {
   body.innerHTML = `
     ${rows || '<p class="hint">No saved journeys yet.</p>'}
     <button class="btn" id="drawerAddBtn">+ New commute</button>`;
-
   body.querySelectorAll('[data-view]').forEach(elm => elm.addEventListener('click', () => activateCommute(elm.getAttribute('data-view'))));
   body.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1339,22 +1552,766 @@ function deleteCommute(id) {
   renderAll();
 }
 
-function openExploreDrawer() {
-  el('drawerTitle').textContent = 'Explore · Demos';
-  const demos = commutes.filter(isDemoCommute);
-  const rows = demos.map(c => `
-      <div class="cmx" data-id="${esc(c.id)}">
-        <div class="cmx-main" data-view="${esc(c.id)}">
-          <div class="cmx-name">${esc(c.name)} <span class="cmx-badge live">LIVE</span></div>
-          <div class="cmx-route">${commuteRouteLabel(c)}</div>
-          <div class="cmx-meta">Real MTA GTFS-Realtime feed · technical demo</div>
+// Group paired journeys for display without changing the saved records.
+function roundTripsOf(list) {
+  const order = [];
+  const groups = {};
+  for (const c of list) {
+    const key = c.roundTripId || ('__single__' + c.id);
+    if (!groups[key]) { groups[key] = []; order.push(key); }
+    groups[key].push(c);
+  }
+  return order.map(key => {
+    const members = groups[key];
+    const evening = members.find(c => c.tripDirection === 'evening') || null;
+    const morning = members.find(c => c.tripDirection === 'morning') || (members.length === 1 && !evening ? members[0] : null);
+    const isRealRoundTrip = key.indexOf('__single__') !== 0;
+    return {
+      roundTripId: isRealRoundTrip ? key : null,
+      name: (morning || evening || members[0]).name,
+      morning, evening, members
+    };
+  });
+}
+
+// A small, honest icon + label row for the vertical route timeline
+// (COMMUTES.png layout). Never invents a station or connection -- every
+// label comes straight from ScheduleService.describeService() or the
+// rider's own destinationLabel.
+const CX_ICONS = {
+  origin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>',
+  transit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="12" rx="2"></rect><line x1="4" y1="11" x2="20" y2="11"></line><circle cx="8" cy="17" r="1"></circle><circle cx="16" cy="17" r="1"></circle></svg>',
+  destination: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="1"></rect><line x1="9" y1="7" x2="15" y2="7"></line><line x1="9" y1="12" x2="15" y2="12"></line></svg>'
+};
+function cxRouteRow(kind, text, sub) {
+  return `<div class="cx-route-row"><span class="cx-route-icon">${CX_ICONS[kind] || ''}</span><span><span class="cx-route-text">${esc(text)}</span>${sub ? `<br><span class="cx-route-sub">${esc(sub)}</span>` : ''}</span></div>`;
+}
+
+// Build the read-only vertical route timeline for ONE direction (morning or
+// evening) of a round trip: origin -> each real leg's operator/line -> the
+// rider's own destination label. Every row comes directly from already-
+// validated ScheduleService data or the rider's own saved destinationLabel --
+// never a guessed or invented station/connection.
+function routeTimelineHtml(commute) {
+  if (!commute || !commute.legs || !commute.legs.length) return '<p class="hint">No route configured yet.</p>';
+  const rows = [];
+  const first = ScheduleService.describeService(commute.legs[0].serviceId);
+  rows.push(cxRouteRow('origin', first ? first.originName : 'Origin'));
+  commute.legs.forEach(lg => {
+    const info = ScheduleService.describeService(lg.serviceId);
+    rows.push(cxRouteRow('transit', info ? `${info.operatorShort} to ${info.destinationName}` : 'Unknown service', info ? info.line : ''));
+  });
+  const lastInfo = ScheduleService.describeService(commute.legs[commute.legs.length - 1].serviceId);
+  const destLabel = commute.destinationLabel || (lastInfo ? lastInfo.destinationName : 'Destination');
+  rows.push(cxRouteRow('destination', destLabel));
+  return `<div class="cx-route">${rows.join('')}</div>`;
+}
+
+// Monday-first day order for display (COMMUTES.png), independent of the
+// underlying recurringDays storage (which stays getDay()-indexed, Sun=0, for
+// full backward compatibility with every pre-existing saved commute).
+const CX_WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+const CX_WEEK_LABELS = { 1: 'Mon', 2: 'Tue', 3: 'Wed', 4: 'Thu', 5: 'Fri', 6: 'Sat', 0: 'Sun' };
+
+function weeklyPreference(commute) {
+  const mode = commuteMode(commute);
+  if (mode === 'arrive_by') {
+    return commute.arrivalGoal && toMinutes(commute.arrivalGoal) != null
+      ? `Arrive by ${fmtClock(hhmmToDate(commute.arrivalGoal))}` : 'Arrival target unset';
+  }
+  if (mode === 'fixed') {
+    const time = commute.legs[0]?.preferredTime;
+    return time && toMinutes(time) != null ? `Preferred train ${fmtClock(hhmmToDate(time))}` : 'Next available';
+  }
+  return commute.departAfter && toMinutes(commute.departAfter) != null
+    ? `Leave at or after ${fmtClock(hhmmToDate(commute.departAfter))}` : 'Next available';
+}
+
+function weeklyScheduleRowsHtml(trip) {
+  const directions = [['Morning', trip.morning], ['Evening', trip.evening]].filter(([, commute]) => commute);
+  const groups = [];
+  CX_WEEK_ORDER.forEach((day, index) => {
+    const active = directions.filter(([, commute]) =>
+      !Array.isArray(commute.recurringDays) || !commute.recurringDays.length || commute.recurringDays.includes(day));
+    if (!active.length) return;
+    const times = active.map(([label, commute]) =>
+      directions.length > 1 ? `${label}: ${weeklyPreference(commute)}` : weeklyPreference(commute)).join(' · ');
+    const previous = groups.at(-1);
+    if (previous?.times === times && previous.last === index - 1) previous.last = index;
+    else groups.push({ first: index, last: index, times });
+  });
+  return groups.map(({ first, last, times }) => {
+    const start = CX_WEEK_LABELS[CX_WEEK_ORDER[first]];
+    const days = first === last ? start : `${start}–${CX_WEEK_LABELS[CX_WEEK_ORDER[last]]}`;
+    return `<div class="cx-week-row"><span class="cx-week-day">${days}</span><span class="cx-week-times">${esc(times)}</span></div>`;
+  }).join('');
+}
+
+// "HH:MM" -> a Date (today's date, that time) purely for fmtClock()'s 12-hour
+// formatting -- never used for any scheduling decision.
+function hhmmToDate(hhmm) {
+  const m = toMinutes(hhmm);
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  if (m != null) d.setMinutes(m);
+  return d;
+}
+
+function preferencesRowsHtml(trip) {
+  const arriveBy = [['Morning', trip.morning], ['Evening', trip.evening]]
+    .filter(([, commute]) => commute && commuteMode(commute) === 'arrive_by');
+  const paired = Boolean(trip.morning && trip.evening);
+  const bufferRows = arriveBy.map(([label, commute]) => `
+    <div class="cx-pref-row"><span class="cx-pref-label">${paired ? label + ' arrive-early' : 'Arrive-early'} buffer</span><span class="cx-pref-value">${commuteArrivalBuffer(commute)} min</span></div>`).join('');
+  const walk = commuteWalkMinutes(trip.morning || trip.evening || trip.members[0]);
+  const transfer = trip.members.some(commute => commute.legs.length > 1)
+    ? `<div class="cx-pref-row"><span class="cx-pref-label">Minimum transfer time</span><span class="cx-pref-value">${MIN_TRANSFER_BUFFER_MIN} min</span></div>` : '';
+  return `${bufferRows}${transfer}
+    <div class="cx-pref-row"><span class="cx-pref-label">Walking time</span><span class="cx-pref-value">${walk > 0 ? walk + ' min' : 'None entered'}</span></div>`;
+}
+
+// Non-demo commutes that are BOTH feasible AND happening today, with board
+// times within a short window of each other -- i.e. genuinely ambiguous for
+// "which one is relevant right now". Used ONLY to surface an honest heads-up
+// on Today (Phase 4 requirement 5); does not change suggestCommuteId()'s
+// existing, already-tested selection behavior.
+const AMBIGUOUS_WINDOW_MIN = 20;
+function ambiguousCommutes(now) {
+  const list = commutes.filter(c => !isDemoCommute(c) && c.legs && c.legs.length);
+  const todays = list
+    .map(c => ({ c, plan: commutePlan(c, now) }))
+    .filter(x => x.plan.feasible && x.plan.isToday && x.plan.board);
+  if (todays.length < 2) return [];
+  todays.sort((a, b) => a.plan.board - b.plan.board);
+  const first = todays[0];
+  return todays
+    .filter(x => Math.abs(x.plan.board.getTime() - first.plan.board.getTime()) / 60000 <= AMBIGUOUS_WINDOW_MIN)
+    .map(x => x.c);
+}
+
+function renderCommutesScreen() {
+  const box = el('commutesScreen');
+  if (!box) return;
+  const list = commutes.filter(c => !isDemoCommute(c));
+
+  if (!list.length) {
+    box.innerHTML = `
+      <div class="cx-empty">
+        <h2>Set up your commute</h2>
+        <p>Save your route and weekly schedule once -- Today and Ask will use it automatically.</p>
+        <button class="btn" id="cxAddBtn">+ Add a commute</button>
+        <button class="btn btn-ghost" id="cxSampleBtn" style="margin-top:10px;">Try a demo commute</button>
+      </div>`;
+    el('cxAddBtn').addEventListener('click', () => openRoundTripSetup(null));
+    el('cxSampleBtn').addEventListener('click', () => startDemoCommute());
+    return;
+  }
+
+  const trips = roundTripsOf(list);
+  const cards = trips.map(trip => {
+    const featured = trip.members.some(m => m.id === activeCommuteId);
+    const routeSource = trip.morning || trip.evening;
+    return `
+      <div class="cx-card" data-trip="${esc(trip.roundTripId || trip.members[0].id)}">
+        <div class="cx-section-label" style="display:flex;align-items:center;justify-content:space-between;margin-top:0;">
+          <span class="cx-name">${esc(trip.name)}</span>
+          ${featured ? '<span class="cx-featured-badge">Default</span>' : ''}
         </div>
-      </div>`).join('');
-  el('drawerBody').innerHTML = `
-    <p class="hint">A real-data proof of concept powered by the official MTA GTFS-Realtime feed (public, no key). Clearly labeled LIVE; not part of your commutes.</p>
-    ${rows || '<p class="hint">No demos available.</p>'}`;
-  el('drawerBody').querySelectorAll('[data-view]').forEach(elm => elm.addEventListener('click', () => activateCommute(elm.getAttribute('data-view'))));
-  openDrawer();
+        ${routeTimelineHtml(routeSource)}
+        <div class="cx-section-label">Weekly schedule</div>
+        ${weeklyScheduleRowsHtml(trip)}
+        <div class="cx-section-label">Preferences</div>
+        ${preferencesRowsHtml(trip)}
+        <div class="cx-actions">
+          <button class="link-btn" data-edit-trip="${esc(trip.roundTripId || trip.members[0].id)}">Edit</button>
+          ${!featured ? `<button class="link-btn" data-default-trip="${esc(trip.roundTripId || trip.members[0].id)}">Set as default</button>` : ''}
+          <button class="link-btn danger" data-del-trip="${esc(trip.roundTripId || trip.members[0].id)}">Delete</button>
+        </div>
+        <div class="cx-confirm" data-confirm-trip="${esc(trip.roundTripId || trip.members[0].id)}" hidden>
+          Delete “${esc(trip.name)}”? <button class="link-btn danger" data-delyes-trip="${esc(trip.roundTripId || trip.members[0].id)}">Yes, delete</button>
+          <button class="link-btn" data-delno-trip="${esc(trip.roundTripId || trip.members[0].id)}">Cancel</button>
+        </div>
+      </div>`;
+  }).join('<div style="height:14px"></div>');
+
+  box.innerHTML = `
+    ${cards}
+    <div class="cx-actions" style="margin-top:16px;flex-direction:column;">
+      <button class="btn" id="cxAddBtn">+ Add a commute</button>
+      <button class="btn btn-ghost" id="cxSampleBtn">Try a demo commute</button>
+    </div>`;
+
+  el('cxAddBtn').addEventListener('click', () => openRoundTripSetup(null));
+  el('cxSampleBtn').addEventListener('click', () => startDemoCommute());
+
+  box.querySelectorAll('[data-edit-trip]').forEach(b => b.addEventListener('click', () => {
+    const key = b.getAttribute('data-edit-trip');
+    const trip = trips.find(t => (t.roundTripId || t.members[0].id) === key);
+    if (trip) openRoundTripSetup(trip);
+  }));
+  box.querySelectorAll('[data-default-trip]').forEach(b => b.addEventListener('click', () => {
+    const key = b.getAttribute('data-default-trip');
+    const trip = trips.find(t => (t.roundTripId || t.members[0].id) === key);
+    if (trip) {
+      const pick = trip.morning || trip.evening || trip.members[0];
+      activateCommute(pick.id);
+      renderCommutesScreen();
+    }
+  }));
+  box.querySelectorAll('[data-del-trip]').forEach(b => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const row = box.querySelector(`[data-confirm-trip="${b.getAttribute('data-del-trip')}"]`);
+    if (row) row.hidden = false;
+  }));
+  box.querySelectorAll('[data-delno-trip]').forEach(b => b.addEventListener('click', () => {
+    const row = box.querySelector(`[data-confirm-trip="${b.getAttribute('data-delno-trip')}"]`);
+    if (row) row.hidden = true;
+  }));
+  box.querySelectorAll('[data-delyes-trip]').forEach(b => b.addEventListener('click', () => {
+    const key = b.getAttribute('data-delyes-trip');
+    const trip = trips.find(t => (t.roundTripId || t.members[0].id) === key);
+    if (trip) deleteRoundTrip(trip);
+  }));
+}
+
+// Delete every member commute of a round trip (both morning and evening, if
+// both exist) in one confirmed action -- never a silent/partial delete.
+function deleteRoundTrip(trip) {
+  const ids = trip.members.map(m => m.id);
+  const previousCommutes = commutes;
+  commutes = commutes.filter(c => !ids.includes(c.id));
+  if (!saveCommutes()) { commutes = previousCommutes; return; }
+  if (ids.includes(activeCommuteId)) { activeCommuteId = suggestCommuteId(new Date()); activeLegIndex = 0; legBoarded = []; }
+  renderCommutesScreen();
+  renderAll();
+}
+
+// Edit-or-open-for-this-commute entry point used by the Today card's
+// "Edit journey" link, so there is only ONE commute-editing surface in the
+// app (Phase 4 requirement 6).
+function editCommuteViaCommutesScreen(c) {
+  switchTab('commutes');
+  const trips = roundTripsOf(commutes.filter(x => !isDemoCommute(x)));
+  const trip = trips.find(t => t.members.some(m => m.id === c.id));
+  openRoundTripSetup(trip || null);
+}
+
+// Draft held while the round-trip setup sheet is open. Reuses the EXISTING
+// #sheet/#sheetBody DOM (previously driven by the legacy single-leg
+// onboarding below) -- one physical edit surface, repurposed.
+let tripDraft = null;
+
+function blankLeg() { return { serviceId: ScheduleService.services[0].id, preferredTime: 'next' }; }
+
+function openRoundTripSetup(trip, opts) {
+  opts = opts || {};
+  if (opts.sample) {
+    tripDraft = {
+      _roundTripId: null, _existingMembers: [],
+      name: 'Sample round trip',
+      destinationLabel: 'Destination',
+      recurringDays: [1, 2, 3, 4, 5],
+      arrivalGoal: '09:00', departAfter: '17:00', arrivalBuffer: 10, walkMinutes: 0,
+      morningLegs: [
+        { serviceId: 'hblr_port_imperial_to_hblr_hoboken', preferredTime: 'next' },
+        { serviceId: 'path_hoboken_to_path_33rd', preferredTime: 'next' }
+      ],
+      eveningLegs: []
+    };
+  } else if (trip) {
+    const { morning, evening } = trip;
+    const primary = morning || evening;
+    const arrivalSettings = [morning, evening].find(commute => commute && commuteMode(commute) === 'arrive_by') || primary;
+    tripDraft = {
+      _roundTripId: trip.roundTripId,
+      _existingMembers: trip.members.slice(),
+      _morning: morning,
+      _evening: evening,
+      name: trip.roundTripId ? (trip.name || '').replace(/\s*\u00b7\s*(Morning|Evening)$/i, '') : trip.name || '',
+      destinationLabel: primary.destinationLabel || '',
+      recurringDays: primary.recurringDays?.length ? primary.recurringDays.slice() : CX_WEEK_ORDER.slice(),
+      arrivalGoal: (morning && morning.arrivalGoal) || '09:00',
+      departAfter: evening ? evening.departAfter || '' : '17:00',
+      morningDepartAfter: (morning && morning.departAfter) || '',
+      eveningArrivalGoal: (evening && evening.arrivalGoal) || '09:00',
+      arrivalBuffer: commuteArrivalBuffer(arrivalSettings),
+      walkMinutes: commuteWalkMinutes(primary),
+      morningLegs: morning ? morning.legs.map(l => ({ ...l })) : [],
+      eveningLegs: evening ? evening.legs.map(l => ({ ...l })) : [],
+      morningMode: morning ? commuteMode(morning) : 'arrive_by',
+      eveningMode: evening ? commuteMode(evening) : 'next_available'
+    };
+    tripDraft._initial = { ...tripDraft, recurringDays: tripDraft.recurringDays.slice() };
+  } else {
+    tripDraft = {
+      _roundTripId: null, _existingMembers: [],
+      name: '', destinationLabel: '',
+      recurringDays: [1, 2, 3, 4, 5],
+      arrivalGoal: '09:00', departAfter: '17:00', arrivalBuffer: 10, walkMinutes: 0,
+      morningLegs: [blankLeg()], eveningLegs: []
+    };
+  }
+  renderRoundTripSetup();
+  el('sheet').classList.add('open');
+}
+
+function closeRoundTripSetup() {
+  el('sheet').classList.remove('open');
+  tripDraft = null;
+  if (readStartupChoice() === 'create') rememberStartupChoice(null);
+}
+
+function tripModePicker(group, mode) {
+  return `<label class="fld"><span class="fld-k">Planning mode</span>
+    <select data-trip-mode="${group}">
+      <option value="arrive_by" ${mode === 'arrive_by' ? 'selected' : ''}>Arrive by a target time</option>
+      <option value="fixed" ${mode === 'fixed' ? 'selected' : ''}>Fixed departure train</option>
+      <option value="next_available" ${mode === 'next_available' ? 'selected' : ''}>Next available</option>
+    </select></label>`;
+}
+
+function legRowHtml(leg, i, group, mode) {
+  const preferred = leg.preferredTime || 'next';
+  const service = ScheduleService.service(leg.serviceId);
+  const unavailableService = !service
+    ? `<option value="${esc(leg.serviceId)}" selected>Saved service unavailable</option>` : '';
+  const times = mode === 'fixed' ? departureTimeOptions(leg.serviceId, preferred, tripDraft.recurringDays) : '';
+  const savedTime = preferred !== 'next' && !times.includes(`value="${esc(preferred)}"`)
+    ? `<option value="${esc(preferred)}" selected>${esc(preferred)} (saved preference)</option>` : '';
+  return `
+    <div class="leg-edit" data-leg="${i}" data-group="${group}">
+      <div class="leg-edit-head">
+        <span>Leg ${i + 1}</span>
+        <button type="button" class="link-btn danger" data-remove-leg="${i}" data-group="${group}">Remove</button>
+      </div>
+      <label class="fld">
+        <span class="fld-k">Service</span>
+        <select data-field="serviceId" data-leg="${i}" data-group="${group}">${unavailableService}${serviceOptions(service?.id)}</select>
+      </label>
+      ${mode === 'fixed' ? `<label class="fld">
+        <span class="fld-k">Preferred departure</span>
+        <select data-field="preferredTime" data-leg="${i}" data-group="${group}">
+          <option value="next" ${preferred === 'next' ? 'selected' : ''}>Next available</option>
+          ${times}${savedTime}
+        </select>
+      </label>` : ''}
+    </div>`;
+}
+
+function renderRoundTripSetup() {
+  const body = el('sheetBody');
+  const title = document.getElementById('sheetTitle');
+  if (title) title.textContent = tripDraft._roundTripId || (tripDraft._existingMembers && tripDraft._existingMembers.length) ? 'Edit commute' : 'New commute';
+
+  const dayToggles = CX_WEEK_ORDER.map(dayNum =>
+    `<button type="button" class="day-toggle ${tripDraft.recurringDays.includes(dayNum) ? 'on' : ''}" data-day="${dayNum}">${CX_WEEK_LABELS[dayNum]}</button>`
+  ).join('');
+
+  const morningMode = tripDraft.morningMode || 'arrive_by';
+  const eveningMode = tripDraft.eveningMode || 'next_available';
+  const morningRows = tripDraft.morningLegs.map((l, i) => legRowHtml(l, i, 'morning', morningMode)).join('');
+  const eveningRows = tripDraft.eveningLegs.map((l, i) => legRowHtml(l, i, 'evening', eveningMode)).join('');
+
+  body.innerHTML = `
+    <label class="fld">
+      <span class="fld-k">Commute name</span>
+      <input id="tdName" type="text" placeholder="e.g. Home to work" value="${esc(tripDraft.name)}" />
+    </label>
+    <label class="fld">
+      <span class="fld-k">Destination label (optional)</span>
+      <input id="tdDest" type="text" placeholder="e.g. Work" value="${esc(tripDraft.destinationLabel)}" />
+    </label>
+
+    <div class="fld">
+      <span class="fld-k">Repeats on</span>
+      <div class="day-row">${dayToggles}</div>
+      <p class="fld-hint">Tuesday is this build’s fully validated timetable-backed reference day. Other weekdays may be saved, but may not have complete schedule-backed recommendations yet.</p>
+    </div>
+
+    <div class="cx-legset-label">Morning route</div>
+    ${tripDraft._morning ? tripModePicker('morning', morningMode) : ''}
+    <div class="legs-edit" id="tdMorningLegs">${morningRows || '<p class="hint">No morning route yet.</p>'}</div>
+    <button type="button" class="btn btn-ghost" id="tdAddMorningLeg">+ Add morning leg</button>
+    ${tripDraft.morningLegs.length && morningMode === 'arrive_by' ? `<label class="fld" style="margin-top:10px;">
+      <span class="fld-k">Desired morning arrival time</span>
+      <input id="tdArrivalGoal" type="time" value="${esc(tripDraft.arrivalGoal || '09:00')}" />
+    </label>` : ''}
+
+    ${tripDraft.morningLegs.length && morningMode === 'next_available' ? `<label class="fld">
+      <span class="fld-k">Leave after (optional)</span>
+      <input id="tdMorningDepartAfter" type="time" value="${esc(tripDraft.morningDepartAfter)}" />
+    </label>` : ''}
+    <div class="cx-legset-label">Evening route</div>
+    ${tripDraft._evening ? tripModePicker('evening', eveningMode) : ''}
+    <div class="legs-edit" id="tdEveningLegs">${eveningRows || '<p class="hint">No evening route yet.</p>'}</div>
+    <button type="button" class="btn btn-ghost" id="tdAddEveningLeg">+ Add evening leg</button>
+    ${tripDraft.eveningLegs.length && eveningMode !== 'fixed' ? `<label class="fld" style="margin-top:10px;">
+      <span class="fld-k">${eveningMode === 'arrive_by' ? 'Desired evening arrival time' : 'Earliest evening departure (optional)'}</span>
+      <input id="tdDepartAfter" type="time" value="${esc(eveningMode === 'arrive_by' ? tripDraft.eveningArrivalGoal : tripDraft.departAfter)}" />
+    </label>` : ''}
+
+    <div class="cx-section-label">Preferences</div>
+    <div class="fld fld-inline">
+      ${(morningMode === 'arrive_by' && tripDraft.morningLegs.length) || (eveningMode === 'arrive_by' && tripDraft.eveningLegs.length) ? `
+        <label class="fld-sub"><span class="fld-k">Arrive-early buffer (min)</span><input id="tdBuffer" type="number" min="0" max="120" value="${Number(tripDraft.arrivalBuffer)}" aria-describedby="tdBufferHint" /></label>` : ''}
+      <label class="fld-sub"><span class="fld-k">Walking time (min)</span><input id="tdWalk" type="number" min="0" max="120" value="${Number(tripDraft.walkMinutes)}" /></label>
+    </div>
+    <p class="fld-hint" id="tdBufferHint">The arrive-early buffer applies to arrive-by targets. Use 0 for no extra time. Leave-after sets the earliest departure. Connections need at least ${MIN_TRANSFER_BUFFER_MIN} minutes between trains.</p>
+    <p class="fld-hint">Walking time is your own estimate from the final station to your destination -- <strong>0 means none entered</strong>, not that no walk is needed. Never fabricated.</p>
+
+    <div class="sheet-actions">
+      <button type="button" class="btn" id="tdSaveBtn">Save commute</button>
+      <button type="button" class="btn btn-ghost" id="tdCancelBtn">Cancel</button>
+    </div>`;
+
+  el('tdName').addEventListener('input', e => { tripDraft.name = e.target.value; });
+  el('tdDest').addEventListener('input', e => { tripDraft.destinationLabel = e.target.value; });
+  document.getElementById('tdArrivalGoal')?.addEventListener('input', e => { tripDraft.arrivalGoal = e.target.value; });
+  document.getElementById('tdDepartAfter')?.addEventListener('input', e => {
+    tripDraft[eveningMode === 'arrive_by' ? 'eveningArrivalGoal' : 'departAfter'] = e.target.value;
+  });
+  const morningDepart = document.getElementById('tdMorningDepartAfter');
+  if (morningDepart) morningDepart.addEventListener('input', e => { tripDraft.morningDepartAfter = e.target.value; });
+
+  body.querySelectorAll('[data-trip-mode]').forEach(sel => {
+    sel.addEventListener('change', e => {
+      tripDraft[sel.getAttribute('data-trip-mode') + 'Mode'] = e.target.value;
+      renderRoundTripSetup();
+    });
+  });
+  const bufEl = document.getElementById('tdBuffer');
+  if (bufEl) bufEl.addEventListener('input', e => { const v = parseInt(e.target.value, 10); tripDraft.arrivalBuffer = Number.isFinite(v) ? v : 0; });
+  const walkEl = document.getElementById('tdWalk');
+  if (walkEl) walkEl.addEventListener('input', e => { const v = parseInt(e.target.value, 10); tripDraft.walkMinutes = Number.isFinite(v) ? v : 0; });
+
+  body.querySelectorAll('[data-day]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const d = +btn.getAttribute('data-day');
+      const idx = tripDraft.recurringDays.indexOf(d);
+      if (idx >= 0) tripDraft.recurringDays.splice(idx, 1); else tripDraft.recurringDays.push(d);
+      tripDraft.recurringDays.sort();
+      renderRoundTripSetup();
+    });
+  });
+
+  body.querySelectorAll('select[data-field]').forEach(sel => {
+    sel.addEventListener('change', e => {
+      const i = +sel.getAttribute('data-leg');
+      const group = sel.getAttribute('data-group');
+      const arr = group === 'morning' ? tripDraft.morningLegs : tripDraft.eveningLegs;
+      const field = sel.getAttribute('data-field');
+      if (field === 'preferredTime') {
+        arr[i].preferredTime = e.target.value;
+      } else {
+        arr[i].serviceId = e.target.value;
+        renderRoundTripSetup();
+      }
+    });
+  });
+  body.querySelectorAll('[data-remove-leg]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const group = btn.getAttribute('data-group');
+      const arr = group === 'morning' ? tripDraft.morningLegs : tripDraft.eveningLegs;
+      arr.splice(+btn.getAttribute('data-remove-leg'), 1);
+      renderRoundTripSetup();
+    });
+  });
+  const addMorning = document.getElementById('tdAddMorningLeg');
+  if (addMorning) addMorning.addEventListener('click', () => { tripDraft.morningLegs.push(blankLeg()); renderRoundTripSetup(); });
+  const addEvening = document.getElementById('tdAddEveningLeg');
+  if (addEvening) addEvening.addEventListener('click', () => { tripDraft.eveningLegs.push(blankLeg()); renderRoundTripSetup(); });
+
+  el('tdSaveBtn').addEventListener('click', saveRoundTripSetup);
+  el('tdCancelBtn').addEventListener('click', closeRoundTripSetup);
+}
+
+// Update only the records in this draft. The initial values let a shared
+// field update both directions when edited while preserving direction-specific
+// preferences on unrelated saves.
+function saveRoundTripSetup() {
+  const { _initial: initial, morningLegs, eveningLegs } = tripDraft;
+  const paired = morningLegs.length > 0 && eveningLegs.length > 0;
+  if (!morningLegs.length && !eveningLegs.length) { closeRoundTripSetup(); return; }
+
+  const roundTripId = paired ? (tripDraft._roundTripId || randId('trip_')) : undefined;
+  const name = tripDraft.name.trim() || 'My commute';
+  const days = [...tripDraft.recurringDays].sort();
+  const daysChanged = !initial || days.join(',') !== [...initial.recurringDays].sort().join(',');
+  const makeMember = (direction, existing, legs, mode, goalKey, floorKey) => {
+    const member = { ...existing, id: existing?.id || randId('cmt_'), legs };
+    if (!existing || tripDraft.name !== initial.name || paired !== Boolean(tripDraft._roundTripId)) {
+      member.name = paired ? `${name} · ${direction === 'morning' ? 'Morning' : 'Evening'}` : name;
+    }
+    if (paired) {
+      member.roundTripId = roundTripId;
+      member.tripDirection = direction;
+    } else if (tripDraft._roundTripId) {
+      delete member.roundTripId;
+      member.tripDirection = direction;
+    } else if (!existing && direction === 'evening') {
+      member.tripDirection = direction;
+    }
+    if (!existing || mode !== initial[direction + 'Mode']) member.scheduleMode = mode;
+    if (!existing || daysChanged) member.recurringDays = days.slice();
+    for (const key of ['arrivalBuffer', 'walkMinutes']) {
+      if (!existing || tripDraft[key] !== initial[key]) member[key] = tripDraft[key];
+    }
+    if ((!existing && direction === 'morning') || (existing && tripDraft.destinationLabel !== initial.destinationLabel && existing === (tripDraft._morning || tripDraft._evening))) {
+      member.destinationLabel = tripDraft.destinationLabel.trim() || undefined;
+    }
+    if (mode === 'arrive_by' && (!existing || tripDraft[goalKey] !== initial[goalKey] || (mode !== initial[direction + 'Mode'] && !existing.arrivalGoal))) {
+      member.arrivalGoal = tripDraft[goalKey] || '09:00';
+    }
+    if (mode === 'next_available' && (!existing || tripDraft[floorKey] !== initial[floorKey])) {
+      member.departAfter = tripDraft[floorKey] || undefined;
+    }
+    return member;
+  };
+
+  const newMembers = [];
+  if (morningLegs.length) {
+    newMembers.push(makeMember('morning', tripDraft._morning, morningLegs, tripDraft.morningMode || 'arrive_by', 'arrivalGoal', 'morningDepartAfter'));
+  }
+  if (eveningLegs.length) {
+    newMembers.push(makeMember('evening', tripDraft._evening, eveningLegs, tripDraft.eveningMode || 'next_available', 'eveningArrivalGoal', 'departAfter'));
+  }
+
+  // Remove OLD member commutes of this trip that are no longer produced
+  // (e.g. the rider deleted the evening route entirely) -- scoped ONLY to
+  // this trip's own previous members, never any other saved commute.
+  const oldIds = (tripDraft._existingMembers || []).map(m => m.id);
+  const newIds = newMembers.map(m => m.id);
+  const previousCommutes = commutes;
+  commutes = commutes.filter(c => !oldIds.includes(c.id) || newIds.includes(c.id));
+  newMembers.forEach(m => {
+    const idx = commutes.findIndex(x => x.id === m.id);
+    if (idx >= 0) commutes[idx] = m; else commutes.push(m);
+  });
+  if (!saveCommutes()) { commutes = previousCommutes; return; }
+
+  if (!activeCommuteId || !commutes.some(c => c.id === activeCommuteId)) {
+    activeCommuteId = newMembers[0] ? newMembers[0].id : suggestCommuteId(new Date());
+    rememberStartupChoice(activeCommuteId);
+    activeLegIndex = 0; legBoarded = [];
+  }
+  closeRoundTripSetup();
+  renderCommutesScreen();
+  renderAll();
+  // First-run completion: once a real commute is saved, move the rider to
+  // Today to see it in action (Phase 4 requirement 7).
+  if (activeTab === 'commutes' && commutes.filter(c => !isDemoCommute(c)).length === newMembers.length) {
+    switchTab('today');
+  }
+}
+
+// Honest data-source badge for a single leg: LIVE / SCHEDULED / DEMO / MOCK.
+// Extracted so the SAME logic drives the main leg's badge and the "Ride home"
+// section's badge -- one source of truth for what counts as verified data
+// (Phase 3 Today-screen redesign; no change to the underlying classification).
+function sourceBadge(leg) {
+  if (!leg) return { key: 'mock', pill: '<span class="cd-status mock">MOCK</span>', note: 'Illustrative MOCK departure data — not live or verified schedule information.' };
+  const isLive = ScheduleService.isLive(leg.serviceId);
+  const isScheduled = ScheduleService.isScheduled(leg.serviceId);
+  const isDemo = ScheduleService.isDemo(leg.serviceId);
+  if (isLive) {
+    return {
+      key: 'live',
+      pill: '<span class="cd-status live">\u25cf LIVE</span>',
+      note: 'LIVE data from the official MTA GTFS-Realtime feed (public, no API key). Not affiliated with the MTA.'
+    };
+  }
+  if (isScheduled) {
+    const meta = ScheduleService.scheduledMeta(leg.serviceId) || {};
+    return {
+      key: 'scheduled',
+      pill: '<span class="cd-status scheduled">SCHEDULED</span>',
+      note: 'SCHEDULED published timetable' + (meta.source ? ' (' + esc(meta.source) + ')' : '') +
+        ' — a scheduled departure time, not live vehicle tracking.'
+    };
+  }
+  if (isDemo) {
+    return {
+      key: 'demo',
+      pill: '<span class="cd-status demo">DEMO</span>',
+      note: 'Simulated data for demonstration — not real PATH / NJ TRANSIT schedules or live data.'
+    };
+  }
+  return {
+    key: 'mock',
+    pill: '<span class="cd-status mock">MOCK</span>',
+    note: 'Illustrative MOCK departure data — not live or verified schedule information.'
+  };
+}
+
+// Find a saved, non-demo commute that is the structural REVERSE of `c` -- i.e.
+// its first leg originates where `c` ends, and it ends where `c` began. This
+// is how "Ride home" is discovered: never by name/keyword guessing (which
+// could be wrong or encode personal assumptions), only by matching real
+// station data already in ScheduleService. Returns null (section omitted,
+// no placeholder) when no such commute is saved.
+//
+// BUG FIX (Phase 3 final data correction, Issue 2): a structural reverse-
+// route match alone isn't enough -- it previously ignored BOTH recurrence/
+// service date (a Monday-only reverse commute could be "found" and shown on
+// a Tuesday) AND direction-of-day (the LATER, inbound/return leg was being
+// offered as "Ride home" even when the rider was ALREADY viewing that later
+// leg, which would then incorrectly point back at the earlier, outbound
+// leg). Now requires:
+//   1. the candidate is feasible AND actually runs TODAY (commutePlan
+//      isToday) -- never a stale day's service;
+//   2. the candidate's own scheduled board time is LATER in the day than the
+//      active commute's -- i.e. only the earlier (outbound) leg ever offers
+//      a "way home" pointing to the later (inbound) leg, never the reverse.
+function findReturnCommute(c, now) {
+  if (!c || !c.legs || !c.legs.length) return null;
+  const firstActive = ScheduleService.describeService(c.legs[0].serviceId);
+  const lastActive = ScheduleService.describeService(c.legs[c.legs.length - 1].serviceId);
+  if (!firstActive || !lastActive) return null;
+  const activePlan = commutePlan(c, now);
+  if (!activePlan.feasible) return null;
+  const candidates = commutes.filter(x => !isDemoCommute(x) && x.id !== c.id && x.legs && x.legs.length);
+  for (const cand of candidates) {
+    const firstCand = ScheduleService.describeService(cand.legs[0].serviceId);
+    const lastCand = ScheduleService.describeService(cand.legs[cand.legs.length - 1].serviceId);
+    if (!firstCand || !lastCand) continue;
+    const isReverseRoute = firstCand.originName === lastActive.destinationName && lastCand.destinationName === firstActive.originName;
+    if (!isReverseRoute) continue;
+    const candPlan = commutePlan(cand, now);
+    if (!candPlan.feasible || !candPlan.isToday) continue; // must run TODAY, never a stale/other-day service
+    if (candPlan.board.getTime() <= activePlan.board.getTime()) continue; // must be the LATER, inbound leg
+    return cand;
+  }
+  return null;
+}
+
+// "Ride home" card section -- ONLY rendered when a real, structurally-reverse
+// saved commute exists (Phase 3 confirmed decision #2). Uses the same
+// selectLegDepartures() seam as the main countdown; never invents a return
+// journey. If the return commute exists but has no feasible departure right
+// now, shows an honest UNAVAILABLE line instead of omitting silently, so the
+// rider knows a return commute IS saved but isn't computable at this moment.
+function rideHomeHtml(c, now) {
+  const ret = findReturnCommute(c, now);
+  if (!ret) return ''; // no appropriate saved return commute -- omit entirely, no placeholder
+  const sel = selectLegDepartures(ret, 0, now);
+  const dep = sel.deps && sel.deps[0];
+  const info = ScheduleService.describeService(ret.legs[0].serviceId);
+  if (!dep) {
+    const reason = (sel.plan && sel.plan.reason) || 'no feasible departure found';
+    return `
+      <div class="tc-ridehome">
+        <div class="tc-ridehome-label">Ride home · ${esc(ret.name)}</div>
+        <div class="tc-ridehome-status"><span class="cd-status unavailable">UNAVAILABLE</span></div>
+        <p class="cd-note">${esc(reason)}. No return time is shown rather than guessing.</p>
+      </div>`;
+  }
+  const badge = sourceBadge(ret.legs[0]);
+  return `
+    <div class="tc-ridehome">
+      <div class="tc-ridehome-label">Ride home · ${esc(ret.name)}</div>
+      <div class="tc-ridehome-row">
+        <span class="tc-ridehome-time">${fmtClock(dep.when)}</span>
+        <span class="tc-ridehome-op">${info ? esc(info.operatorShort) : ''}</span>
+        ${badge.pill}
+      </div>
+    </div>`;
+}
+
+// One row of the always-visible journey timeline (a single transit leg).
+function timelineLegRow(lg) {
+  const timeHtml = lg.dep
+    ? `${fmtClock(lg.dep)}${lg.arr ? ' <span class="jp-arrow">\u2192</span> ' + fmtClock(lg.arr) : ''}`
+    : '—';
+  return `<div class="jp-row"><span class="jp-dot" style="--op:${lg.color}"></span><span class="jp-leg">${esc(lg.short)} · ${esc(lg.origin)} \u2192 ${esc(lg.dest)}</span><span class="jp-time">${timeHtml}</span></div>`;
+}
+// One row for a transfer between two legs, with its validated buffer.
+function timelineTransferRow(tr) {
+  if (!tr || tr.waitMin == null || !Number.isFinite(tr.waitMin)) {
+    return `<div class="jp-row jp-xfer"><span class="jp-dot xfer"></span><span class="jp-leg">Transfer${tr && tr.station ? ' · ' + esc(tr.station) : ''}</span><span class="jp-time">timing not available</span></div>`;
+  }
+  const tight = tr.waitMin < RECOMMENDED_COMFORT_MIN;
+  return `<div class="jp-row jp-xfer"><span class="jp-dot xfer"></span><span class="jp-leg">Transfer · ${esc(tr.station || 'transfer point')}${tight ? ' <span class="tight">tight</span>' : ''}</span><span class="jp-time">${tr.waitMin} min</span><span class="jp-ride">min ${tr.bufferMin}</span></div>`;
+}
+// Final walking leg -- ONLY meaningful in arrive_by mode, and only ever shows
+// the rider's OWN saved estimate (never an invented duration; 0/none entered
+// is shown honestly, per Part 1 Validation 2).
+function timelineWalkRow(walk, destLabel) {
+  return `<div class="jp-row jp-walk"><span class="jp-dot walk"></span><span class="jp-leg">Walk to ${esc(destLabel || 'destination')}</span><span class="jp-time">${walk > 0 ? walk + ' min' : 'none entered'}</span></div>`;
+}
+
+// Build the always-visible, full ordered journey timeline (Phase 3 item D/E)
+// strictly from data calculateJourneyMetrics() already computed -- never a
+// second, independent timetable lookup, so the timeline can never disagree
+// with the summary numbers shown above it.
+function buildTimelineHtml(c, metrics, destLabel) {
+  if (!metrics) return '';
+  const rows = [];
+  if (metrics.breakdown) {
+    // arrive_by, full feasible plan -- reuse the already-computed breakdown.
+    const bd = metrics.breakdown;
+    bd.legs.forEach((lg, i) => {
+      rows.push(timelineLegRow(lg));
+      if (bd.transfers[i]) rows.push(timelineTransferRow(bd.transfers[i]));
+    });
+    rows.push(timelineWalkRow(bd.walk, destLabel));
+  } else if (metrics.arrivalUnavailable && Array.isArray(metrics.legs)) {
+    // BUG FIX (Phase 3 final data correction, Issue 1): render EVERY real
+    // leg in the saved journey, even though arrival/transfer timing can't be
+    // computed -- never collapse a multi-leg commute down to just its first
+    // leg because a later leg's arrival time happens to be unknown.
+    metrics.legs.forEach((info, i) => {
+      if (!info) return;
+      rows.push(timelineLegRow({ short: info.operatorShort, color: info.operatorColor, origin: info.originName, dest: info.destinationName, dep: (i === 0 ? metrics.firstDep : null), arr: null }));
+      if (i < metrics.legs.length - 1) rows.push(timelineTransferRow({ station: info.destinationName }));
+    });
+  } else if (metrics.hasFullData && metrics.leg0Info && metrics.leg1Info) {
+    // fixed / next_available, two legs, full chronologically-valid chain.
+    rows.push(timelineLegRow({ short: metrics.leg0Info.operatorShort, color: metrics.leg0Info.operatorColor, origin: metrics.leg0Info.originName, dest: metrics.leg0Info.destinationName, dep: metrics.firstDep, arr: metrics.firstArr }));
+    rows.push(timelineTransferRow({ station: metrics.transferStation, waitMin: metrics.transferMin, bufferMin: MIN_TRANSFER_BUFFER_MIN }));
+    rows.push(timelineLegRow({ short: metrics.leg1Info.operatorShort, color: metrics.leg1Info.operatorColor, origin: metrics.leg1Info.originName, dest: metrics.leg1Info.destinationName, dep: metrics.secondDep, arr: metrics.secondArr }));
+  } else if (metrics.leg0Info) {
+    // Partial data: only the first leg's timing is known.
+    rows.push(timelineLegRow({ short: metrics.leg0Info.operatorShort, color: metrics.leg0Info.operatorColor, origin: metrics.leg0Info.originName, dest: metrics.leg0Info.destinationName, dep: metrics.firstDep, arr: metrics.firstArr }));
+    rows.push(`<div class="jp-row jp-xfer"><span class="jp-dot xfer"></span><span class="jp-leg">Onward connection timing not available</span></div>`);
+  } else if (metrics.singleLeg && c.legs[0]) {
+    const info = ScheduleService.describeService(c.legs[0].serviceId);
+    if (info) rows.push(timelineLegRow({ short: info.operatorShort, color: info.operatorColor, origin: info.originName, dest: info.destinationName, dep: metrics.firstDep, arr: metrics.firstArr }));
+  }
+  if (!rows.length) return '';
+  return `<div class="journey-panel tc-timeline"><div class="jp-head">Journey timeline</div>${rows.join('')}</div>`;
+}
+
+// The prominent (but not dominant-countdown) "when do I arrive" line. Clearly
+// distinguishes a verified final-destination arrival (walk time included, so
+// "N min to spare" is honest against the rider's own arrival goal) from a
+// station-only arrival (no walking estimate / no arrival-goal concept in this
+// mode) -- Phase 3 confirmed decision #6. Never fabricates a deadline.
+function arrivalSummaryHtml(metrics) {
+  if (!metrics) return '';
+  // BUG FIX (Phase 3 final data correction, Issue 1): when the required
+  // arrival data simply doesn't exist (e.g. MOCK departures-only schedules),
+  // say so explicitly and name what's missing -- never silently show
+  // nothing (which could look like a bug) and never substitute another time.
+  if (metrics.arrivalUnavailable) {
+    return `<div class="tc-arrival tc-arrival-unavailable"><span class="tc-arrival-label">Arrival unavailable</span></div><p class="tc-arrival-reason">${esc(metrics.arrivalUnavailableReason || 'Required schedule data is missing for a later leg.')}</p>`;
+  }
+  if (!metrics.finalArr) return '';
+  if (!metrics.arrivalIsStationOnly && metrics.breakdown && Number.isFinite(metrics.breakdown.arriveEarlyMin)) {
+    const early = metrics.breakdown.arriveEarlyMin;
+    const spare = early >= 0 ? `${early} min to spare` : `<span class="tight">${Math.abs(early)} min LATE</span> for your target`;
+    return `<div class="tc-arrival"><span class="tc-arrival-time">${fmtClock(metrics.finalArr)}</span><span class="tc-arrival-label">Arrive destination · ${spare}</span></div>`;
+  }
+  return `<div class="tc-arrival"><span class="tc-arrival-time">${fmtClock(metrics.finalArr)}</span><span class="tc-arrival-label">Station arrival${metrics.mode === 'arrive_by' ? ' — no walking estimate saved' : ''}</span></div>`;
+}
+
+// Phase 3 final data correction (Issue 3): the ONE place the small,
+// secondary countdown's label text is composed, used by BOTH the full
+// render (renderCountdown()) and the 1-second in-place tick update
+// (startTicking()) so the two can never drift out of sync again (the prior
+// bug: the ticker overwrote this node with the bare digits only, dropping
+// the "Leaves in" label after the very first tick).
+function countdownLabel(msAway) {
+  return `Time until departure · ${fmtCountdown(msAway)}`;
 }
 
 function renderCountdown() {
@@ -1363,8 +2320,8 @@ function renderCountdown() {
   const userCommutes = commutes.filter(c => !isDemoCommute(c));
   
   // Welcome screen countdown area (matches dashboard)
-  if (userCommutes.length === 0) {
-    box.innerHTML = `<div class="cd-empty"><p class="hint">Create a commute to see the countdown</p></div>`;
+  if (!mtaTechnicalDemo && userCommutes.length === 0 && c?.roundTripId !== DEMO_ROUND_TRIP_ID) {
+    box.textContent = '';
     return;
   }
   
@@ -1383,7 +2340,8 @@ function renderCountdown() {
   const isDemo = ScheduleService.isDemo(leg.serviceId);
   // Offer an opt-in migration when a published-schedule equivalent exists for
   // this commute and it isn't already on scheduled data.
-  const migratable = commuteHasScheduledEquivalent(c);
+  const isGuidedDemo = c.roundTripId === DEMO_ROUND_TRIP_ID;
+  const migratable = !isGuidedDemo && commuteHasScheduledEquivalent(c);
 
   // Keep the live cache warm; re-render when fresh data lands.
   if (isLive) maybeRefreshLive(leg, renderCountdown);
@@ -1393,7 +2351,7 @@ function renderCountdown() {
   // LIVE leg still loading its first response.
   if (status === 'LOADING') {
     box.innerHTML = `
-      <div class="cd-card state-none">
+      <div class="cd-card today-card state-none">
         <div class="cd-leg">${legHdr}</div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status loading">FETCHING LIVE DATA…</div>
@@ -1412,7 +2370,7 @@ function renderCountdown() {
       ? 'The live MTA feed couldn’t be used right now. No departure is shown rather than guessing.'
       : 'The published timetable couldn’t be used (e.g. expired or not loaded). No departure is shown rather than guessing.';
     box.innerHTML = `
-      <div class="cd-card state-none">
+      <div class="cd-card today-card state-none">
         <div class="cd-leg">${legHdr}</div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status unavailable">UNAVAILABLE</div>
@@ -1435,18 +2393,22 @@ function renderCountdown() {
   const plan = sel.plan;
 
   // Arrive-by (or any leg-1 mode) with no feasible journey -> honest explanation,
-  // never an invented or unrelated early-morning recommendation.
+  // never an invented or unrelated early-morning recommendation. Phase 3
+  // refinement (Issue 1): explicitly distinguish "today's deadline already
+  // passed, and no later day in the next week works either" from any other
+  // infeasibility reason, instead of one generic message.
   if (activeLegIndex === 0 && plan && !plan.feasible) {
+    const isArriveBy = plan.mode === 'arrive_by';
     box.innerHTML = `
-      <div class="cd-card state-none">
-        <div class="cd-leg">${legHdr}</div>
+      <div class="cd-card today-card state-none">
+        <div class="tc-head"><span class="tc-name">${esc(c.name)}</span><span class="tc-mode">${esc(modeLabel(c))}</span></div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status unavailable">UNAVAILABLE</div>
         <div class="cd-details" style="margin-top:14px">
-          ${c.arrivalGoal && plan.mode === 'arrive_by' ? `<div class="cd-row"><span class="cd-k">Target arrival</span><span class="cd-v">${esc(c.arrivalGoal)}</span></div>` : ''}
+          ${c.arrivalGoal && isArriveBy ? `<div class="cd-row"><span class="cd-k">Target arrival</span><span class="cd-v">${esc(c.arrivalGoal)}</span></div>` : ''}
           <div class="cd-row"><span class="cd-k">Reason</span><span class="cd-v">${esc(plan.reason || 'no feasible journey')}</span></div>
         </div>
-        <p class="cd-note">No recommendation is shown rather than suggesting a train that doesn’t meet your arrival goal.</p>
+        <p class="cd-note">${isArriveBy ? `No connection in the next 8 days reaches your ${esc(c.arrivalGoal || 'target')} deadline with at least ${MIN_TRANSFER_BUFFER_MIN} min transfer buffer. ` : ''}No recommendation is shown rather than suggesting a train that doesn’t meet your arrival goal.</p>
       </div>`;
     return;
   }
@@ -1456,8 +2418,8 @@ function renderCountdown() {
   if (transfer && !deps.length) {
     const soon = transfer.soonest;
     box.innerHTML = `
-      <div class="cd-card state-none">
-        <div class="cd-leg">${legHdr}</div>
+      <div class="cd-card today-card state-none">
+        <div class="tc-head"><span class="tc-name">${esc(c.name)}</span><span class="tc-mode">${esc(modeLabel(c))}</span></div>
         <div class="cd-op" style="--op:${info ? info.operatorColor : '#8b5cf6'}"><span class="cd-op-dot"></span>${info ? esc(info.operatorName) : ''}</div>
         <div class="cd-status unavailable">UNAVAILABLE</div>
         <div class="cd-details" style="margin-top:14px">
@@ -1476,7 +2438,7 @@ function renderCountdown() {
 
   if (!info || !deps.length) {
     box.innerHTML = `
-      <div class="cd-card state-none">
+      <div class="cd-card today-card state-none">
         <div class="cd-leg">Leg ${activeLegIndex + 1} of ${c.legs.length}</div>
         <div class="cd-route">${info ? esc(info.originName) : 'Unknown service'}</div>
         <p class="hint">No upcoming departures found for this leg in the next few days.</p>
@@ -1498,157 +2460,111 @@ function renderCountdown() {
   else if (minsAway <= 4) { state = 'soon'; headline = 'Leaving soon'; }
   else { state = 'comfy'; headline = 'Comfortable'; }
 
-  const legPills = c.legs.map((lg, i) => {
-    const li = ScheduleService.describeService(lg.serviceId);
-    return `<span class="leg-pill ${i === activeLegIndex ? 'on' : ''}">${i + 1}. ${li ? esc(li.operatorShort) : '?'}</span>`;
-  }).join('');
-
-  // Build 4 redesign: Journey summary for all modes using calculateJourneyMetrics
+  // Phase 3 Today-screen redesign: visual hierarchy is A) commute name +
+  // honest source badge, B) next scheduled departure (large), C) final
+  // arrival/buffer (station-vs-destination labeled), D/E) full ordered
+  // timeline with transfers, small/secondary countdown, F) secondary actions.
+  // All numbers below come from the SAME calculateJourneyMetrics()/journeyBreakdown()
+  // already used elsewhere (no second, independent timetable lookup, no
+  // hardcoded mockup values).
   const destLabel = c.destinationLabel || (ScheduleService.describeService(c.legs[c.legs.length - 1].serviceId) || {}).destinationName || 'destination';
-  const mapHtml = c.legs.length >= 2 ? journeyMapSvg(c, activeLegIndex, legBoarded) : '';
-  let routeLine = '', summaryHtml = '', connectionHtml = '', journeyPanel = '';
-  
-  if (activeLegIndex === 0) {
-    // Calculate comprehensive journey metrics
-    const metrics = calculateJourneyMetrics(c, 0, now);
-    
-    // Route and date header
-    const route = commuteRouteLabel(c);
-    const dayLabel = plan && !plan.isToday ? ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][plan.date.getDay()] : 'Today';
-    routeLine = `<div class="cd-route-line">${dayLabel} · ${route}</div>`;
-    
-    // Journey summary section
-    if (metrics && metrics.hasFullData) {
-      // Complete journey data available
-      const transferCount = c.legs.length - 1;
-      const transferText = transferCount === 1 ? '1 transfer' : `${transferCount} transfers`;
-      
-      summaryHtml = `
-        <div class="journey-summary">
-          <div class="js-row">
-            <span class="js-label">Next departure</span>
-            <span class="js-value">${dayLabel !== 'Today' ? dayLabel + ', ' : ''}${fmtClock(metrics.firstDep)}</span>
-          </div>
-          ${metrics.finalArr ? `<div class="js-row">
-            <span class="js-label">Final arrival</span>
-            <span class="js-value">${fmtClock(metrics.finalArr)}</span>
-          </div>` : ''}
-          ${metrics.totalMin ? `<div class="js-row">
-            <span class="js-label">Total duration</span>
-            <span class="js-value">${metrics.totalMin} min</span>
-          </div>` : ''}
-          <div class="js-row">
-            <span class="js-label">Connections</span>
-            <span class="js-value">${transferText}${metrics.transferStation ? ' at ' + esc(metrics.transferStation) : ''}</span>
-          </div>
-        </div>`;
-      
-      // Connection details (make transfers the centerpiece)
-      if (c.legs.length >= 2 && metrics.transferStation && metrics.secondDep) {
-        const statusClass = metrics.comfortable ? 'comfortable' : (metrics.tight ? 'tight' : 'unknown');
-        const statusText = metrics.comfortable ? 'Comfortable connection' : (metrics.tight ? 'Tight connection' : 'Connection');
-        
-        connectionHtml = `
-          <div class="connection-detail ${statusClass}">
-            <div class="conn-header">Your connection</div>
-            <div class="conn-row">
-              <span class="conn-label">Arrive at ${esc(metrics.transferStation)}</span>
-              <span class="conn-value">${fmtClock(metrics.firstArr)}</span>
-            </div>
-            <div class="conn-row">
-              <span class="conn-label">Connecting ${metrics.leg1Info ? esc(metrics.leg1Info.operatorShort) : 'train'} departs</span>
-              <span class="conn-value">${fmtClock(metrics.secondDep)}</span>
-            </div>
-            <div class="conn-row">
-              <span class="conn-label">Time to transfer</span>
-              <span class="conn-value">${metrics.transferMin} minutes</span>
-            </div>
-            <div class="conn-status">${statusText} (minimum ${MIN_TRANSFER_BUFFER_MIN} min required)</div>
-          </div>`;
-      }
-      
-      // Journey panel for arrive_by mode
-      if (metrics.mode === 'arrive_by' && metrics.breakdown) {
-        journeyPanel = journeyPanelHtml(metrics.breakdown, destLabel, isDemo ? 'demo' : 'scheduled');
-      }
-    } else if (metrics && metrics.firstDep) {
-      // Partial data - show what we have
-      summaryHtml = `
-        <div class="journey-summary">
-          <div class="js-row">
-            <span class="js-label">Next departure</span>
-            <span class="js-value">${dayLabel !== 'Today' ? dayLabel + ', ' : ''}${fmtClock(metrics.firstDep)}</span>
-          </div>
-          ${metrics.firstArr ? `<div class="js-row">
-            <span class="js-label">Arrives at ${metrics.transferStation || 'transfer'}</span>
-            <span class="js-value">${fmtClock(metrics.firstArr)}</span>
-          </div>` : ''}
-          <div class="js-row">
-            <span class="js-label">Full journey timing</span>
-            <span class="js-value unavail">Not available</span>
-          </div>
-        </div>`;
-    }
-  }
+  const metrics = activeLegIndex === 0 ? calculateJourneyMetrics(c, 0, now) : null;
 
-  // Single source badge + concise footnote (shown once; no repeated SCHEDULED chips).
-  let statusPill, note, freshness = '';
+  const route = commuteRouteLabel(c);
+  const dayLabel = plan && !plan.isToday ? ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][plan.date.getDay()] : 'Today';
+  const routeLine = activeLegIndex === 0 ? `<div class="tc-route-line">${dayLabel} · ${route}</div>` : '';
+  const opRow = metrics
+    ? '' // the operator/line for leg 1 is already shown in the timeline below -- avoid duplication
+    : `<div class="cd-op" style="--op:${info.operatorColor}"><span class="cd-op-dot"></span>${esc(info.operatorName)}${info.line ? ' · ' + esc(info.line) : ''}</div>`;
+
+  const modeChip = `<span class="tc-mode">${esc(modeLabel(c))}</span>`;
+  const nextServiceNote = (activeLegIndex === 0 && plan?.mode === 'arrive_by' && plan.feasible && !plan.isToday)
+    ? `<p class="tc-deadline-note">Next eligible service day: ${esc(dayLabel)}. Arrival target: ${esc(c.arrivalGoal || 'your target time')}.</p>`
+    : '';
+
+  // Single source badge + concise footnote (shown once; no repeated SCHEDULED chips) --
+  // ONE helper (sourceBadge()) also drives the Ride-home section's badge below.
+  const badge = sourceBadge(leg);
+  const statusPill = badge.pill;
+  const note = badge.note;
+  let freshness = '';
   if (isLive) {
-    statusPill = '<span class="cd-status live">\u25cf LIVE</span>';
     const ts = ScheduleService.liveState(leg.serviceId).feedTs;
     if (ts) freshness = `<div class="cd-fresh">MTA feed updated ${Math.max(0, Math.round(Date.now() / 1000 - ts))}s ago</div>`;
-    note = 'LIVE data from the official MTA GTFS-Realtime feed (public, no API key). Not affiliated with the MTA.';
-  } else if (isScheduled) {
-    const meta = ScheduleService.scheduledMeta(leg.serviceId) || {};
-    statusPill = '<span class="cd-status scheduled">SCHEDULED</span>';
-    note = 'SCHEDULED published timetable' + (meta.source ? ' (' + esc(meta.source) + ')' : '') +
-      ' — a scheduled departure time, not live vehicle tracking.';
-  } else if (isDemo) {
-    statusPill = '<span class="cd-status demo">DEMO</span>';
-    note = 'Simulated data for demonstration — not real PATH / NJ TRANSIT schedules or live data.';
-  } else {
-    statusPill = '<span class="cd-status mock">MOCK</span>';
-    note = 'Illustrative MOCK departure data — not live or verified schedule information.';
   }
 
-  // Current leg's departure + (scheduled) arrival, and collapsible detail rows.
-  const curArr = primary.arr ? ` <span class="cd-arr">\u2192 arrives ${fmtClock(primary.arr)}</span>` : '';
+  const arrivalHtml = metrics ? arrivalSummaryHtml(metrics) : '';
+  const timelineHtml = metrics ? buildTimelineHtml(c, metrics, destLabel) : '';
+  const rideHome = !mtaTechnicalDemo && activeLegIndex === 0 ? rideHomeHtml(c, now) : '';
+  // Phase 3 refinement (Issue 2): the schematic map is already superseded by
+  // the always-visible timeline above for a full journey; keep it available
+  // but demoted into the collapsible details rather than dominating Today.
+  const mapHtml = c.legs.length >= 2 ? journeyMapSvg(c, activeLegIndex, legBoarded) : '';
+
+  // Current leg's departure + (scheduled) arrival. Only shown inline in the
+  // small countdown line when the arrival summary above doesn't already
+  // cover it (leg 2+, or no metrics available), so arrival time is never
+  // stated twice.
+  // BUG FIX (Phase 3 final data correction, Issue 3): this used to be
+  // concatenated directly into the SAME text node the 1-second ticker
+  // rewrites (#cdTimer) -- startTicking() only ever wrote the raw countdown
+  // back into that node, so after the first tick this "arrives HH:MM" text
+  // (and the "Leaves in" label itself) silently disappeared. Rendered as
+  // its own, separate, untouched element instead.
+  const curArrLine = (!arrivalHtml && primary.arr) ? `<div class="tc-next-arr">Arrives ${fmtClock(primary.arr)}</div>` : '';
   const tight = transfer && transfer.windowMin != null && transfer.windowMin < RECOMMENDED_COMFORT_MIN;
-  const transferRow = transfer
+  // Phase 3 refinement (Issue 2): "Board at"/"Toward" and the transfer/next-
+  // departure rows duplicated the always-visible timeline above whenever a
+  // full timeline was rendered; now only shown here when the timeline is
+  // NOT present (leg 2+ boarding, or partial/no metrics) so nothing is lost.
+  const transferRow = (transfer && !timelineHtml)
     ? `<div class="cd-row cd-row-transfer"><span class="cd-k">Transfer · ${info ? esc(info.originName) : ''}</span><span class="cd-v">arrive ${fmtClock(transfer.prevArr)} · ${transfer.windowMin} min to board <span class="cd-buf">(min ${transfer.buffer})</span>${tight ? ' <span class="tight">Tight</span>' : ''}</span></div>`
     : '';
-  const nextDepRow = following ? `<div class="cd-row"><span class="cd-k">Next departure on this line</span><span class="cd-v">${fmtClock(following.when)}</span></div>` : '';
+  const nextDepRow = (following && !timelineHtml) ? `<div class="cd-row"><span class="cd-k">Next departure on this line</span><span class="cd-v">${fmtClock(following.when)}</span></div>` : '';
+  const boardTowardRows = !timelineHtml
+    ? `<div class="cd-row"><span class="cd-k">Board at</span><span class="cd-v">${esc(info.originName)}</span></div>
+       <div class="cd-row"><span class="cd-k">Toward</span><span class="cd-v">${esc(info.destinationName)}</span></div>`
+    : '';
 
-  // Build 4 redesign: New card structure prioritizing journey context
+  // Phase 3: redesigned, simplified Today card (Issues 2 & 3). Countdown kept
+  // (per requirement), but demoted to a small secondary line under the
+  // prominent next-departure time -- never a dominant seconds-based timer.
+  // Manual leg advancement (Issue 4) is phrased and styled as a deliberate
+  // confirmation the rider takes, not a default/assumed state.
   box.innerHTML = `
-    <div class="cd-card state-${state}">
-      ${routeLine}
-      <div class="cd-meta">
-        <span class="cd-meta-item">${esc(c.name)}</span>
-        <span class="cd-meta-sep">·</span>
-        <span class="cd-meta-item">Leg ${activeLegIndex + 1} of ${c.legs.length}</span>
-        <span class="cd-meta-sep">·</span>
+    <div class="cd-card today-card state-${state}">
+      <div class="tc-head">
+        <span class="tc-name">${esc(c.name)}</span>
         ${statusPill}
       </div>
-      <div class="cd-op" style="--op:${info.operatorColor}">
-        <span class="cd-op-dot"></span>${esc(info.operatorName)}${info.line ? ' · ' + esc(info.line) : ''}
+      <div class="cd-meta">
+        ${modeChip}
+        <span class="cd-meta-item">Leg ${activeLegIndex + 1} of ${c.legs.length}</span>
       </div>
-      ${summaryHtml}
-      ${connectionHtml}
-      ${mapHtml}
-      <div class="cd-secondary-timing">
-        <div class="cd-headline" style="display:none;">${headline}</div>
-        <div class="cd-timer-small" id="cdTimer" aria-live="polite">${fmtCountdown(msAway)}</div>
-        ${curArr ? `<div class="cd-arr-info">Arrives ${fmtClock(primary.arr)}</div>` : ''}
+      ${routeLine}
+      ${nextServiceNote}
+      ${opRow}
+      <div class="tc-next">
+        <div class="tc-next-time">${fmtClock(primary.when)}</div>
+        <div class="tc-next-sub" id="cdTimer" aria-live="polite">${countdownLabel(msAway)}</div>
+        ${curArrLine}
       </div>
+      ${arrivalHtml}
+      ${!mtaTechnicalDemo ? '<button class="link-btn today-ask-jump" type="button" id="todayAskJump">Ask about this trip ↓</button>' : ''}
+      ${timelineHtml}
+      ${rideHome}
       ${freshness ? `<div class="cd-freshness">${freshness}</div>` : ''}
 
+      <div class="cd-actions">
+        <button class="btn btn-ghost" id="onTrainBtn">${activeLegIndex < c.legs.length - 1 ? "Confirm boarding \u2192 next leg" : "Confirm boarding \u2713"}</button>
+        ${activeLegIndex > 0 ? '<button class="btn btn-ghost" id="prevLegBtn">\u2190 Previous leg</button>' : ''}
+      </div>
+
       <details class="cd-more">
-        <summary>Trip timeline &amp; details</summary>
-        ${journeyPanel}
+        <summary>More details</summary>
+        ${mapHtml}
         <div class="cd-details">
-          <div class="cd-row"><span class="cd-k">Board at</span><span class="cd-v">${esc(info.originName)}</span></div>
-          <div class="cd-row"><span class="cd-k">Toward</span><span class="cd-v">${esc(info.destinationName)}</span></div>
+          ${boardTowardRows}
           <div class="cd-row"><span class="cd-k">Direction</span><span class="cd-v">${esc(info.direction)}</span></div>
           ${transferRow}
           ${nextDepRow}
@@ -1656,18 +2572,13 @@ function renderCountdown() {
         <p class="cd-note">${note}</p>
       </details>
 
-      <div class="cd-legs">${legPills}</div>
-
-      <div class="cd-actions">
-        <button class="btn" id="onTrainBtn">${activeLegIndex < c.legs.length - 1 ? "I'm on this train \u2192 Next leg" : "I'm on this train \u2713"}</button>
-        ${activeLegIndex > 0 ? '<button class="btn btn-ghost" id="prevLegBtn">\u2190 Previous leg</button>' : ''}
-      </div>
       <div class="cd-foot">
         ${migratable ? '<button class="link-btn" id="migrateBtn">Use real schedule</button>' : ''}
-        <button class="link-btn" id="editCommuteBtn">Edit journey</button>
+        ${!isGuidedDemo && !mtaTechnicalDemo ? '<button class="link-btn" id="editCommuteBtn">Edit journey</button>' : ''}
       </div>
     </div>`;
 
+  document.getElementById('todayAskJump')?.addEventListener('click', () => el('copilot-input').focus());
   el('onTrainBtn').addEventListener('click', () => {
     // Record the train the rider is boarding for THIS leg so the next leg can be
     // chosen from its scheduled arrival (transfer-aware), not the device clock.
@@ -1695,7 +2606,7 @@ function renderCountdown() {
     renderAll();
   });
   const ed = document.getElementById('editCommuteBtn');
-  if (ed) ed.addEventListener('click', () => openEditCommute(c));
+  if (ed) ed.addEventListener('click', () => editCommuteViaCommutesScreen(c));
 }
 
 // The 1-second heartbeat. Updates just the timer text + urgency class in place
@@ -1707,7 +2618,10 @@ function startTicking() {
     if (!c || !c.legs.length) return;
     const leg = c.legs[activeLegIndex];
     if (!leg) return;
-    if (ScheduleService.isLive(leg.serviceId)) maybeRefreshLive(leg, renderCountdown); // keep live data warm
+    if (ScheduleService.isLive(leg.serviceId)) {
+      maybeRefreshLive(leg, renderCountdown);
+      if (legStatus(leg) !== 'LIVE') { renderCountdown(); return; }
+    }
     const now = new Date();
     const deps = selectLegDepartures(c, activeLegIndex, now).deps; // transfer-aware for connecting legs
     const timer = document.getElementById('cdTimer');
@@ -1717,8 +2631,12 @@ function startTicking() {
     if (msAway <= 0) { renderCountdown(); return; } // departure passed -> roll to next
 
     const txt = fmtCountdown(msAway);
-    timer.textContent = txt;
-    timer.classList.toggle('long', txt.length >= 7); // shrink long h:mm:ss timers
+    // BUG FIX (Phase 3 final data correction, Issue 3): use the SAME labeled
+    // text as the full render (countdownLabel()), not the bare digits --
+    // previously this wiped out the "Leaves in"/label text after the first
+    // tick, leaving an unlabeled "7:32:38".
+    timer.textContent = countdownLabel(msAway);
+    timer.classList.toggle('long', txt.length >= 7); // shrink long h:mm:ss timers (based on the raw digits' length)
 
     // Keep urgency state in sync without a full re-render.
     const card = timer.closest('.cd-card');
@@ -1727,9 +2645,9 @@ function startTicking() {
     if (minsAway <= 1) { state = 'go'; headline = 'Go now'; }
     else if (minsAway <= 4) { state = 'soon'; headline = 'Leaving soon'; }
     if (card && !card.classList.contains('state-' + state)) {
-      card.className = 'cd-card state-' + state;
+      card.className = 'cd-card today-card state-' + state;
       const h = card.querySelector('.cd-headline');
-      if (h) h.textContent = headline;
+      if (h) h.textContent = headline; // no-op if the Phase 3 card has no .cd-headline element
     }
   }, 1000);
 }
@@ -1737,7 +2655,102 @@ function startTicking() {
 function renderAll() {
   renderDashboard();
   renderCountdown();
+  placeAskPanel();
   startTicking();
+}
+
+// ===========================================================================
+//  App shell navigation (Today / Commutes / Ask).
+// ===========================================================================
+
+// Human-readable local date for the header, e.g. "Tuesday, Dec 1".
+function headerDateLabel(now) {
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${days[now.getDay()]}, ${months[now.getMonth()]} ${now.getDate()}`;
+}
+
+// Simple time-of-day greeting. Never claims live/verified status (e.g. never
+// "On time") -- purely a local-clock-based greeting, matching Part 3/4's
+// explicit "contextual greeting" requirement without inventing data.
+function headerGreeting(now) {
+  const h = now.getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+// Render the persistent purple header's date + title, based on the active tab.
+function renderHeader() {
+  const dateEl = el('headerDate');
+  const titleEl = el('headerTitle');
+  if (!dateEl || !titleEl) return;
+  const now = new Date();
+  dateEl.textContent = headerDateLabel(now);
+  if (activeTab === 'today') {
+    titleEl.textContent = headerGreeting(now);
+  } else if (activeTab === 'commutes') {
+    titleEl.textContent = 'Your commutes';
+  } else if (activeTab === 'ask') {
+    titleEl.textContent = 'Commute assistant';
+  }
+}
+
+// Move one panel and its existing event handlers, input, and transcript.
+function placeAskPanel() {
+  const panel = document.getElementById('ask-panel');
+  if (!panel) return;
+  const inline = activeTab === 'today';
+  const container = el(inline ? 'today-ask' : 'view-ask');
+  if (panel.parentNode !== container) container.appendChild(panel);
+  const commute = activeCommute();
+  panel.hidden = inline && (Boolean(mtaTechnicalDemo) || !commute ||
+    (commute.roundTripId !== DEMO_ROUND_TRIP_ID && !commutes.some(c => !isDemoCommute(c))));
+  if (inline && !panel.hidden) renderAskContext();
+}
+
+// Switch views without recreating the Ask transcript.
+function switchTab(tab) {
+  const enteringAsk = tab === 'ask' && activeTab !== 'ask';
+  activeTab = tab;
+  el('view-ask').classList.toggle('active', tab === 'ask');
+
+  const todayView = el('view-today');
+  if (todayView) todayView.classList.toggle('active', tab === 'today');
+
+  const navTodayBtn = el('navTodayBtn'), navCommutesBtn = el('navCommutesBtn'), navAskBtn = el('navAskBtn');
+  if (navTodayBtn) navTodayBtn.setAttribute('aria-selected', String(tab === 'today'));
+  if (navCommutesBtn) navCommutesBtn.setAttribute('aria-selected', String(tab === 'commutes'));
+  if (navAskBtn) navAskBtn.setAttribute('aria-selected', String(tab === 'ask'));
+
+  // Render the dedicated Commutes screen when its tab opens.
+  const commutesView = el('view-commutes');
+  if (commutesView) commutesView.classList.toggle('active', tab === 'commutes');
+  if (tab === 'commutes') {
+    renderCommutesScreen();
+  }
+  const drawerEl = el('drawer');
+  if (tab !== 'commutes' && drawerEl && drawerEl.classList.contains('open')) {
+    closeDrawer();
+  }
+
+  placeAskPanel();
+  if (enteringAsk) {
+    renderAskContext();
+    window.posthog && posthog.capture('opened_copilot');
+  }
+
+  renderHeader();
+}
+
+function initAppShell() {
+  const navTodayBtn = el('navTodayBtn'), navCommutesBtn = el('navCommutesBtn'), navAskBtn = el('navAskBtn');
+  if (navTodayBtn) navTodayBtn.addEventListener('click', () => switchTab('today'));
+  if (navCommutesBtn) navCommutesBtn.addEventListener('click', () => switchTab('commutes'));
+  if (navAskBtn) navAskBtn.addEventListener('click', () => switchTab('ask'));
+
+  if (mtaTechnicalDemo) el('mainNav').hidden = true;
+  switchTab('today');
 }
 
 // ===========================================================================
@@ -1745,7 +2758,7 @@ function renderAll() {
 // ===========================================================================
 
 function serviceOptions(selectedId) {
-  return ScheduleService.services.map(s => {
+  return ScheduleService.services.filter(service => (!service.live && !service.demoOnly) || service.id === selectedId).map(s => {
     const info = ScheduleService.describeService(s.id);
     const label = `${info.operatorShort}: ${info.originName} \u2192 ${info.destinationName}`;
     return `<option value="${s.id}" ${s.id === selectedId ? 'selected' : ''}>${esc(label)}</option>`;
@@ -2026,20 +3039,409 @@ async function init() {
   }
 
   loadCommutes();
+  mtaTechnicalDemo = mtaDemoForLocation(window.location?.hash);
 
-  // Open on the commute suggested for right now.
-  activeCommuteId = suggestCommuteId(new Date());
+  const choice = readStartupChoice();
+  activeCommuteId = initialCommuteId(new Date(), choice);
+  addDemoRoundTripSchedule();
   activeLegIndex = 0;
   legBoarded = [];
 
   renderAll();
 
-  // Close the onboarding sheet by tapping the backdrop.
-  el('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeOnboarding(); });
+  el('sheet').addEventListener('click', e => {
+    if (e.target.id !== 'sheet') return;
+    if (tripDraft) closeRoundTripSetup(); else closeOnboarding();
+  });
 
-  // Close the My Commutes / Explore drawer by tapping the backdrop or Close.
+  // Close the drawer by tapping its backdrop or Close.
   el('drawer').addEventListener('click', e => { if (e.target.id === 'drawer') closeDrawer(); });
   el('drawerCloseBtn').addEventListener('click', closeDrawer);
+
+  // Build 5: Initialize Connection Copilot chat interface
+  initCopilot();
+
+  // Build 5 Phase 2: initialize the app shell (header + bottom nav). Must
+  // run after loadCommutes()/renderAll()/initCopilot() so it can correctly
+  // detect first-run and wire the already-rendered nav/drawer/chat elements.
+  initAppShell();
+  if (!mtaTechnicalDemo && !activeCommuteId && choice === 'create') beginWelcomeSetup();
+}
+
+// ===========================================================================
+//  Build 5: Connection Copilot Integration
+// ===========================================================================
+
+function initCopilot() {
+  const form = el('ask-form');
+  const input = el('copilot-input');
+  const suggestionsContainer = el('copilot-suggestions');
+
+  el('ask-setup').addEventListener('click', () => {
+    switchTab('commutes');
+    el('navCommutesBtn').focus();
+  });
+
+  const canUsePrivateAI = window.location?.origin === 'http://127.0.0.1:8000';
+  const aiToggle = el('ask-ai-toggle');
+  el('ask-ai-options').hidden = !canUsePrivateAI;
+  aiToggle.checked = false;
+  let optInRevision = 0;
+  aiToggle.addEventListener('change', () => { optInRevision++; });
+  let pending = false;
+  let prior = null;
+
+  const sendMessage = async () => {
+    if (pending) return;
+    const text = input.value.trim();
+    if (!text) return;
+
+    // Add user message
+    addMessage('user', text);
+    input.value = '';
+
+    // Get active commute
+    const commute = activeCommute();
+    const parsed = parseIntent(text);
+    const legAtSend = activeLegIndex;
+    const previousIntent = prior?.commute === commute && prior?.leg === legAtSend ? prior.intent : null;
+    let classification;
+    if (canUsePrivateAI && aiToggle.checked && parsed.intent === 'unknown') {
+      const revisionAtSend = optInRevision;
+      pending = true;
+      el('copilot-send-btn').disabled = true;
+      try {
+        const { classifyLocally } = await import('./ask_ai.mjs');
+        classification = await classifyLocally(text, previousIntent, commutes);
+      } catch {
+        // AI failures keep the original deterministic result.
+      } finally {
+        pending = false;
+        el('copilot-send-btn').disabled = false;
+      }
+      if (!aiToggle.checked || revisionAtSend !== optInRevision) classification = null;
+      if (commute !== activeCommute() || legAtSend !== activeLegIndex) {
+        // The answer would refer to a different journey.
+        addMessage('assistant', 'Your journey view changed. Ask again about the current trip.');
+        return;
+      }
+    }
+
+    let resolved = parsed;
+    let clarification;
+    if (classification?.clarification === 'which_leg') {
+      clarification = 'Which leg did you miss?';
+    } else if (classification?.clarification === 'which_question') {
+      clarification = 'Are you asking about a departure, connection, or arrival?';
+    } else if (classification?.clarification === 'unsupported') {
+      clarification = 'Ask can help with saved commute timing, connections, and missed trains.';
+    } else if (classification?.clarification === 'none') {
+      const { intent, leg } = classification;
+      const index = leg === 'first' ? 0 : 1;
+      const ordinals = new Set(text.toLowerCase().match(/\b(?:first|second)\b/g));
+      if (intent === 'missed_train' && ordinals.size > 1) {
+        clarification = 'Which leg did you miss?';
+      } else if (leg === 'unspecified') {
+        resolved = { intent, rawText: text };
+      } else if (commute?.legs[index] && ordinals.has(leg)) {
+        resolved = { intent, rawText: text, explicitLegIndex: index };
+      } else {
+        clarification = 'Which leg did you miss?';
+      }
+    }
+
+    const response = clarification ? { text: clarification } : generateResponse(resolved, commute, new Date(), {
+      calculateJourneyMetrics,
+      legStatus,
+      ScheduleService,
+      commutePlan,
+      selectLegDepartures,
+      getSavedCommutes: () => commutes,
+      suggestCommuteId,
+      activeCommuteId,
+      activeLegIndex,
+      legBoarded
+    });
+    if (resolved.intent !== 'unknown') prior = { commute, leg: legAtSend, intent: resolved.intent };
+
+    addMessage('assistant', response.text, response.card, Boolean(classification));
+    updateSuggestions(response.suggestions || []);
+    const conversation = el('ask-scroll');
+    conversation.scrollTop = conversation.scrollHeight;
+
+    window.posthog && posthog.capture('copilot_message_sent', { intent: resolved.intent });
+  };
+
+  document.getElementById('today-quick-questions')?.addEventListener('click', event => {
+    if (!pending && event.target.classList.contains('copilot-suggestion')) {
+      input.value = event.target.textContent;
+      sendMessage();
+    }
+  });
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    return sendMessage();
+  });
+
+  // Suggestion clicks
+  suggestionsContainer.addEventListener('click', e => {
+    if (!pending && e.target.classList.contains('copilot-suggestion')) {
+      input.value = e.target.textContent;
+      if (document.activeElement === e.target) el('ask-scroll').focus({ preventScroll: true });
+      sendMessage();
+    }
+  });
+}
+
+function askJourneyContext(commute, index, now) {
+  if (!commute?.legs?.length) {
+    return { text: 'Add or select a commute in Commutes to get help with your trip.', suggestions: [], needsSetup: true };
+  }
+  const legIndex = Math.min(index, commute.legs.length - 1);
+  const leg = commute.legs[legIndex];
+  const info = ScheduleService.describeService(leg.serviceId);
+  const weekday = commute.roundTripId === DEMO_ROUND_TRIP_ID || (now.getDay() >= 1 && now.getDay() <= 5);
+  const suggestions = weekday ? ['I missed my train'] : [];
+  // Only offer the operator-specific prompt when it identifies one leg.
+  if (weekday && commute.legs.length > 1 &&
+      commute.legs.filter(l => ScheduleService.describeService(l.serviceId)?.operatorId === 'PATH').length === 1) {
+    suggestions.push('I missed the PATH');
+  }
+
+  const status = info ? legStatus(leg, now) : 'UNAVAILABLE';
+  const selection = status === 'UNAVAILABLE' || status === 'LOADING' ? null : selectLegDepartures(commute, legIndex, now);
+  const departure = selection?.deps[0]?.when;
+  if (!departure) {
+    const reason = status === 'LOADING' ? 'Checking the live feed.' : 'No eligible departure is available.';
+    const label = status === 'LOADING' ? status : 'UNAVAILABLE';
+    return { text: `${commute.name} · ${label}
+${reason}`, suggestions };
+  }
+
+  const dateLabel = ymd(departure) === ymd(now) ? '' : `${headerDateLabel(departure)} at `;
+  let text = `${commute.name}
+${status} · ${info.operatorShort} from ${info.originName}, ${dateLabel}${fmtClock(departure)}.`;
+  const metrics = legIndex === 0 ? calculateJourneyMetrics(commute, legIndex, now) : null;
+  const nextLeg = commute.legs[1];
+  const connection = metrics?.legs?.[1]?.dep || metrics?.secondDep;
+  if (connection && nextLeg) {
+    const nextInfo = ScheduleService.describeService(nextLeg.serviceId);
+    const nextStatus = legStatus(nextLeg, now);
+    if (nextInfo && nextStatus !== 'UNAVAILABLE' && nextStatus !== 'LOADING') {
+      const connectionDate = ymd(connection) === ymd(departure) ? '' : `${headerDateLabel(connection)} at `;
+      text += `
+${nextStatus} · ${nextInfo.operatorShort} from ${nextInfo.originName}, ${connectionDate}${fmtClock(connection)}.`;
+      if (suggestions.length < 2) suggestions.push('Can I make my connection?');
+    }
+  }
+  if (suggestions.length < 2 && metrics?.finalArr) suggestions.push('What time will I arrive?');
+  return { text, suggestions };
+}
+
+let lastAskContextKey;
+function renderAskContext() {
+  const commute = activeCommute();
+  const context = askJourneyContext(commute, activeLegIndex, new Date());
+  el('ask-context').textContent = context.text;
+  el('ask-setup').hidden = !context.needsSetup;
+  const key = JSON.stringify([commute?.id, activeLegIndex]);
+  // Keep follow-up prompts for the same trip and leg.
+  if (key !== lastAskContextKey || !el('copilot-messages').firstChild) updateSuggestions(context.suggestions);
+  lastAskContextKey = key;
+}
+
+function addMessage(role, text, card = null, aiInterpreted = false) {
+  const messagesContainer = document.getElementById('copilot-messages');
+  if (!messagesContainer) return;
+
+  const messageDiv = document.createElement('div');
+  messageDiv.className = `copilot-message ${role}`;
+  if (aiInterpreted) {
+    const label = document.createElement('span');
+    label.className = 'copilot-ai-label';
+    label.textContent = 'AI interpretation';
+    messageDiv.appendChild(label);
+  }
+
+  const bubble = document.createElement('div');
+  bubble.className = 'copilot-bubble';
+  bubble.style.whiteSpace = 'pre-wrap';
+  const parts = role === 'user' ? [String(text)] : String(text).split(/\*\*([^*]+)\*\*/g);
+  parts.forEach((part, index) => {
+    if (index % 2 === 0) {
+      bubble.appendChild(document.createTextNode(part));
+    } else {
+      const strong = document.createElement('strong');
+      strong.textContent = part;
+      bubble.appendChild(strong);
+    }
+  });
+  messageDiv.appendChild(bubble);
+
+  if (card) {
+    const cardEl = renderCard(card);
+    messageDiv.appendChild(cardEl);
+  }
+
+  messagesContainer.appendChild(messageDiv);
+}
+
+function renderCard(card) {
+  const cardEl = document.createElement('div');
+  cardEl.className = 'copilot-card';
+
+  if (card.type === 'transfer') {
+    cardEl.innerHTML = `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Transfer at</span>
+        <span class="copilot-card-value">${esc(card.station)}</span>
+      </div>
+      ${card.arriveAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Arrive</span>
+        <span class="copilot-card-value">${esc(card.arriveAt)}</span>
+      </div>` : ''}
+      ${card.departAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Connecting train</span>
+        <span class="copilot-card-value">${esc(card.departAt)}</span>
+      </div>` : ''}
+      ${card.transferMin !== null && card.transferMin !== undefined ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Transfer time</span>
+        <span class="copilot-card-value">${esc(card.transferMin)} min</span>
+      </div>` : ''}
+      ${card.feasibility ? `<span class="copilot-card-badge ${esc(card.feasibility.toLowerCase())}">${esc(card.feasibility)}</span>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
+    `;
+  } else if (card.type === 'departure') {
+    cardEl.innerHTML = `
+      ${card.operator ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Operator</span>
+        <span class="copilot-card-value">${esc(card.operator)}</span>
+      </div>` : ''}
+      ${card.station ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">From</span>
+        <span class="copilot-card-value">${esc(card.station)}</span>
+      </div>` : ''}
+      ${card.departAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Departs</span>
+        <span class="copilot-card-value">${esc(card.departAt)}</span>
+      </div>` : ''}
+      ${card.headsign ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Toward</span>
+        <span class="copilot-card-value">${esc(card.headsign)}</span>
+      </div>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
+    `;
+  } else if (card.type === 'arrival') {
+    cardEl.innerHTML = `
+      ${card.departAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Depart</span>
+        <span class="copilot-card-value">${esc(card.departAt)}</span>
+      </div>` : ''}
+      ${card.arriveAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Arrive</span>
+        <span class="copilot-card-value">${esc(card.arriveAt)}</span>
+      </div>` : ''}
+      ${card.totalMin ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Total time</span>
+        <span class="copilot-card-value">${esc(card.totalMin)} min</span>
+      </div>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
+    `;
+  } else if (card.type === 'missed-train') {
+    cardEl.innerHTML = `
+      ${card.operator ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Operator</span>
+        <span class="copilot-card-value">${esc(card.operator)}</span>
+      </div>` : ''}
+      ${card.station ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">From</span>
+        <span class="copilot-card-value">${esc(card.station)}</span>
+      </div>` : ''}
+      ${card.missedTime ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Missed</span>
+        <span class="copilot-card-value">${esc(card.missedTime)}</span>
+      </div>` : ''}
+      ${card.nextDepartAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Next departure</span>
+        <span class="copilot-card-value">${esc(card.nextDepartAt)}</span>
+      </div>` : ''}
+      ${card.headsign ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Toward</span>
+        <span class="copilot-card-value">${esc(card.headsign)}</span>
+      </div>` : ''}
+      ${card.departureDelay !== null && card.departureDelay !== undefined ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Departure delay</span>
+        <span class="copilot-card-value">${esc(card.departureDelay)} min</span>
+      </div>` : ''}
+      ${card.originalArrival && card.updatedArrival ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Original arrival</span>
+        <span class="copilot-card-value">${esc(card.originalArrival)}</span>
+      </div>
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Updated arrival</span>
+        <span class="copilot-card-value">${esc(card.updatedArrival)}</span>
+      </div>` : card.updatedArrival ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Arrival</span>
+        <span class="copilot-card-value">${esc(card.updatedArrival)}</span>
+      </div>` : ''}
+      ${card.arrivalDelay !== null && card.arrivalDelay !== undefined && card.arrivalDelay !== 0 ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Arrival delay</span>
+        <span class="copilot-card-value">${Math.abs(card.arrivalDelay)} min ${card.arrivalDelay > 0 ? 'later' : 'earlier'}</span>
+      </div>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
+    `;
+  } else if (card.type === 'next-commute') {
+    cardEl.innerHTML = `
+      ${card.name ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Commute</span>
+        <span class="copilot-card-value">${esc(card.name)}</span>
+      </div>` : ''}
+      ${card.boardAt ? `
+      <div class="copilot-card-row">
+        <span class="copilot-card-label">Boards</span>
+        <span class="copilot-card-value">${esc(card.boardAt)}${card.dayLabel ? ' · ' + esc(card.dayLabel) : ''}</span>
+      </div>` : ''}
+      ${card.dataSource ? `<span class="copilot-card-badge ${esc(card.dataSource.toLowerCase())}">${esc(card.dataSource)}</span>` : ''}
+    `;
+  }
+
+  return cardEl;
+}
+
+function updateSuggestions(suggestions) {
+  const suggestionsContainer = document.getElementById('copilot-suggestions');
+  if (!suggestionsContainer) return;
+
+  suggestionsContainer.textContent = '';
+
+  suggestions.forEach(text => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'copilot-suggestion';
+    chip.textContent = text;
+    suggestionsContainer.appendChild(chip);
+  });
 }
 
 init().catch(showFatalError);

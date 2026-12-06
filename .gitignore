@@ -37,3 +37,16 @@ out/
 tools/.gtfs_cache/
 docs/app/data/path_schedule.json
 docs/app/data/hblr_schedule.json
+
+# Build 5: personal design-mockup reference screenshots (contain identifying
+# personal journey/location details). Local design reference ONLY -- never
+# commit, upload, or publish these or their contents.
+TODAY.png
+COMMUTES.png
+ASKS.png
+/design-mockups/
+
+# Private Ask Worker development secrets and local quota state
+.dev.vars
+.dev.vars.*
+.wrangler/

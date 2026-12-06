@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>LinkWise</title>
 
   <!-- Inter font -->
@@ -21,13 +21,23 @@
       posthog.init('phc_nC3wqKwauh3i3c4JAT2mxivyRa87XozwNwSRGJFZaDpL', {
         api_host: 'https://us.i.posthog.com',
         person_profiles: 'identified_only',
+        autocapture: { capture_copied_text: false },
         disable_session_recording: declined,            // honor tester opt-out
         // Mask every place user-entered commute names / destinations are rendered,
         // across the redesigned dashboard, My Commutes drawer, countdown, and
         // journey details. maskAllInputs also masks form fields while typing.
         session_recording: {
           maskAllInputs: true,
-          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .featured-label strong, .cd-leg, .jsum-k, .jp-leg, .cd-map'
+          // Phase 3: .tc-name replaces the old .featured-label caption as the
+          // place the commute name is rendered on the Today card; .tc-ridehome-label
+          // carries a second saved commute's name (the return journey).
+          // Build 5 Phase 4: .cx-name (Commutes screen card titles) and
+          // .cx-route-text/.cx-route-sub (the vertical route timeline, which
+          // can include a rider-entered destinationLabel) carry the same
+          // kind of user-entered commute/destination data as .cmx-name did
+          // in the old drawer. The Ask containers cover all message roles,
+          // response cards, and suggested questions.
+          maskTextSelector: '.mask-pii, .cmx-name, .cmx-route, .cmx-confirm, .cd-leg, .jsum-k, .jp-leg, .cd-map, .tc-name, .tc-ridehome-label, .cx-name, .cx-ambiguous-note, .cx-route-text, .cx-route-sub, #ask-context, #copilot-messages, #copilot-suggestions, #today-quick-questions'
         }
       });
       // Tester privacy notice + “Decline recording” control.
@@ -53,69 +63,121 @@
   <style>
     :root {
       --bg-top: #fdf8ef;
-      --bg-bot: #f5ead6;
+      --bg-bot: #f1f1f4;
       --card: #ffffff;
-      --card-2: #f7f0e3;
-      --border: #e7dcc7;
-      --text: #231d33;
+      --card-2: #f7f6fa;
+      --border: #e3e1e8;
+      --text: #1c1726;
       --muted: #6c6578;
-      --brand: #6D28D9;     /* electric violet — primary brand color */
-      --brand-2: #8B5CF6;   /* lighter violet for gradients */
+      /* Build 5 Phase 2: NYU-purple design system (replaces the prior electric
+         violet #6D28D9 / cream-background / gradient rule -- see AGENTS.md
+         rule 11). Solid backgrounds, white cards, thin neutral borders, no
+         decorative gradients. */
+      --brand: #57068C;     /* NYU purple — primary brand color */
+      --brand-2: #8900E1;   /* accent purple — secondary actions, highlights */
       --hblr: #fb7185;      /* coral — Hudson-Bergen Light Rail */
       --path: #3b82f6;      /* blue — PATH */
       --success: #14b8a6;   /* bright teal — successful connections */
       --comfy: #14b8a6;
       --soon: #f59e0b;
       --go: #ef4444;
+      --header-h: 92px;     /* purple header height, used to offset content */
+      --nav-h: 64px;        /* bottom nav height, used to offset content */
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    :focus-visible { outline: 2px solid var(--brand-2); outline-offset: 2px; }
     body {
       margin: 0;
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
       font-feature-settings: 'cv11' 1; /* Inter curved-tail 'l' */
       color: var(--text);
       line-height: 1.5;
-      background: radial-gradient(1200px 600px at 50% -10%, #fffdf8 0%, var(--bg-top) 45%, var(--bg-bot) 100%);
-      background-attachment: fixed;
+      /* Solid background, no decorative gradient (Phase 2 brand update). */
+      background: var(--bg-bot);
       min-height: 100vh;
     }
-    .wrap { max-width: 560px; margin: 0 auto; padding: 22px 16px 80px; }
+    .wrap { max-width: 560px; margin: 0 auto; padding: 22px 16px calc(var(--nav-h) + 24px + env(safe-area-inset-bottom, 0px)); }
 
-    /* Brand */
-    .brand { display: flex; align-items: center; gap: 11px; margin-bottom: 4px; }
-    .logo {
-      width: 40px; height: 40px; border-radius: 12px; flex: none;
+    /* ===========================================================================
+       Build 5 Phase 2: App shell -- purple header + bottom tab navigation.
+       This is ONLY the visual/navigation shell: it shows/hides the EXISTING
+       dashboard/countdown, My Commutes drawer, and Ask chat panel. None of
+       those three screens are redesigned in this phase.
+       =========================================================================== */
+    .app-header {
       background: var(--brand);
-      display: grid; place-items: center; font-weight: 900; color: #fff; font-size: 20px;
+      color: #fff;
+      padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px) * 0);
+      padding-top: calc(14px + env(safe-area-inset-top, 0px));
+      min-height: var(--header-h);
+      box-sizing: border-box;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
     }
+    .app-header-text { min-width: 0; }
+    .app-header-date { font-size: 13px; opacity: 0.85; margin: 0 0 2px; }
+    .app-header-title { font-size: 22px; font-weight: 800; margin: 0; letter-spacing: -0.01em; line-height: 1.25; }
+    .app-header-avatar {
+      flex: none; width: 36px; height: 36px; border-radius: 50%;
+      background: var(--brand-2);
+      display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px;
+      margin-top: 2px;
+    }
+
+    .bottom-nav {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 200;
+      display: flex;
+      background: var(--card);
+      border-top: 1px solid var(--border);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      box-shadow: 0 -2px 8px rgba(0,0,0,0.04);
+    }
+    .bottom-nav[hidden] { display: none; }
+    .nav-tab {
+      flex: 1 1 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 3px;
+      min-height: var(--nav-h);
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 8px 4px;
+    }
+    .nav-tab svg { width: 22px; height: 22px; }
+    .nav-tab[aria-selected="true"] { color: var(--brand); font-weight: 800; }
+    .nav-tab:focus-visible { outline: 2px solid var(--brand-2); outline-offset: -2px; }
+
+    .tab-view { display: none; }
+    .tab-view.active { display: block; }
+
+    /* Desktop adaptation: center the header/nav content to match .wrap's
+       reading width instead of stretching full browser width. */
+    @media (min-width: 600px) {
+      .app-header-inner, .app-header { max-width: 560px; margin: 0 auto; }
+      .bottom-nav { max-width: 560px; margin: 0 auto; border-left: 1px solid var(--border); border-right: 1px solid var(--border); border-radius: 14px 14px 0 0; }
+    }
+
     h1 { font-size: 24px; margin: 0; font-weight: 700; letter-spacing: -0.02em; }
-    /* Build 4 redesign: Clear branding hierarchy */
-    .app-branding { margin: 0 0 16px 51px; }
-    .app-descriptor { font-size: 15px; color: var(--text); font-weight: 600; margin: 0 0 4px; }
-    .app-supporting { font-size: 13px; color: var(--muted); line-height: 1.5; max-width: 440px; }
-    .mock-pill {
-      display: inline-flex; align-items: center; gap: 6px;
-      font-size: 11.5px; color: #0f766e; background: rgba(20,184,166,0.12);
-      border: 1px solid rgba(20,184,166,0.35); padding: 3px 10px; border-radius: 999px;
-      margin: 0 0 20px 51px;
-    }
-    .mock-pill::before { content: "●"; color: var(--success); font-size: 9px; }
+    /* Phase 3 refinement: .brand/.logo/.app-branding/.app-descriptor/
+       .app-supporting/.mock-pill (large repeated logo, product description,
+       "Prototype" marketing banner) were removed from the Today view as
+       redundant with the purple header (Issue 2); the welcome (first-run)
+       screen still uses a bare <h1> for its heading, styled above. */
 
     .hint { color: var(--muted); font-size: 14px; margin: 6px 0; }
 
-    /* ===== Top bar (featured-journey chrome) ===== */
-    #dashboard { margin-bottom: 12px; }
-    .top-bar { display: flex; gap: 10px; }
-    /* Build 4 redesign: Solid color buttons (removed gradient) */
-    .pill-btn {
-      display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
-      font-size: 14px; font-weight: 700; color: #fff; border: none; border-radius: 999px;
-      padding: 10px 16px; background: var(--brand);
-    }
-    .pill-btn.ghost { background: #fff; color: var(--brand); border: 1px solid var(--border); box-shadow: none; }
-    .pill-ic { font-size: 15px; }
-    .featured-label { font-size: 12.5px; color: var(--muted); margin: 10px 2px 0; }
-    .featured-label strong { color: var(--text); }
+    /* Phase 3 refinement (Issue 2): #dashboard now only ever renders the
+       first-run welcome screen (or nothing, for returning users) -- the old
+       "My Commutes"/"Explore" pill-button top bar and "Featured journey"
+       caption were removed as duplicate navigation (the bottom nav's
+       Commutes tab and the drawer's new "Explore" link replace them). */
+    #dashboard:empty { margin-bottom: 0; }
 
     /* ===== Countdown (centerpiece) ===== */
     #countdown { margin-bottom: 18px; }
@@ -126,10 +188,13 @@
     }
     /* Build 4 redesign: Simplified card backgrounds (removed gradients) */
     .cd-empty { background: var(--card); border: 1px solid var(--border); border-radius: 22px; padding: 30px 20px; text-align: center; }
-    .state-comfy { background: var(--card); border: 1px solid #bae6d9; }
-    .state-soon  { background: var(--card); border: 1px solid #fcd499; }
-    .state-go    { background: var(--card); border: 1px solid #fca4a4; }
-    .state-none  { background: var(--card); }
+    /* Phase 3 refinement (Issue 3): the old full-card colored borders (teal/
+       orange/red per urgency) clashed with the new flat white-card system.
+       Urgency is still conveyed (the "Leaves in" text + a slim left accent),
+       but the card itself keeps one consistent thin neutral border. */
+    .state-comfy, .state-soon, .state-go, .state-none { background: var(--card); border: 1px solid var(--border); }
+    .state-soon { border-left: 3px solid var(--soon); }
+    .state-go   { border-left: 3px solid var(--go); }
 
     .cd-leg { font-size: 12px; color: var(--muted); letter-spacing: .02em; display: flex; align-items: center; gap: 8px; justify-content: center; flex-wrap: wrap; }
     .cd-op { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 700; margin: 6px 0 2px; }
@@ -137,7 +202,7 @@
     /* At-a-glance journey summary (PRIMARY FOCUS — Build 4 UX fix) */
     .jsum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0 10px; }
     .jsum-i { background: var(--card-2); border: 1px solid var(--border); border-radius: 14px; padding: 12px 8px; }
-    .jsum-hero { background: rgba(124,58,237,.14); border-color: rgba(124,58,237,.4); border-width: 2px; }
+    .jsum-hero { background: rgba(87,6,140,.14); border-color: rgba(87,6,140,.4); border-width: 2px; }
     .jsum-k { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
     .jsum-v { font-size: 20px; font-weight: 900; color: var(--text); margin-top: 3px; }
     .jsum-hero .jsum-v { color: var(--brand); font-size: 24px; }
@@ -156,7 +221,7 @@
     .cd-timer {
       font-size: 36px; line-height: 1.1; font-weight: 800; letter-spacing: -0.02em;
       font-variant-numeric: tabular-nums; margin: 2px 0 6px; color: var(--brand);
-      text-shadow: 0 1px 12px rgba(124,58,237,.12);
+      text-shadow: 0 1px 12px rgba(87,6,140,.12);
     }
     @media (min-width: 420px) { .cd-timer { font-size: 40px; } }
     /* Longer h:mm:ss countdowns shrink slightly */
@@ -222,6 +287,84 @@
     .cd-meta { font-size: 12px; color: var(--muted); margin: 0 0 10px; display: flex; align-items: center; gap: 6px; justify-content: center; flex-wrap: wrap; }
     .cd-meta-item { display: inline; }
     .cd-meta-sep { opacity: 0.5; }
+
+    /* ===== Phase 3: Today card redesign (TODAY.png layout; NYU-purple system) ===== */
+    .today-card { text-align: left; }
+    .tc-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .tc-name { font-size: 14px; font-weight: 700; color: var(--muted); }
+    .tc-route-line { text-align: left; }
+    .today-card .cd-meta { justify-content: flex-start; }
+    .today-card .cd-op { justify-content: flex-start; }
+    /* B) Next scheduled departure -- large and prominent, the mockup's "8:20" */
+    .tc-next { margin: 10px 0 4px; }
+    .tc-next-time { font-size: 44px; line-height: 1.05; font-weight: 900; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; }
+    @media (min-width: 420px) { .tc-next-time { font-size: 52px; } }
+    /* G) Countdown: preserved but deliberately SMALL and secondary -- never a
+       dominant seconds-based timer (Phase 3 confirmed decision #7). */
+    .tc-next-sub { font-size: 13.5px; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .tc-next-arr { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    /* C) Final arrival + buffer, honestly labeled station-only vs destination */
+    .tc-arrival { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 2px; }
+    .tc-arrival-time { font-size: 17px; font-weight: 800; color: var(--brand); }
+    .tc-arrival-label { font-size: 13px; color: var(--muted); font-weight: 600; }
+    .tc-arrival-unavailable .tc-arrival-label { color: #b91c1c; }
+    .tc-arrival-reason { font-size: 12px; color: var(--muted); margin: 0 0 8px; }
+    /* D/E) Full ordered timeline (reuses .journey-panel/.jp-row, now always
+       visible rather than hidden inside a <details>) */
+    .tc-timeline { margin: 14px 0; max-width: none; }
+    /* "Ride home" -- only rendered when a real, structurally-reverse saved
+       commute exists (Phase 3 confirmed decision #2); never a placeholder. */
+    .tc-ridehome { background: var(--card-2); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; margin: 10px 0; }
+    .tc-ridehome-label { font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; margin-bottom: 6px; }
+    .tc-ridehome-row { display: flex; align-items: center; gap: 10px; }
+    .tc-ridehome-time { font-size: 20px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+    .tc-ridehome-op { font-size: 13px; color: var(--muted); font-weight: 600; flex: 1 1 auto; }
+    .tc-ridehome-status { margin: 2px 0 4px; }
+    /* Phase 3 refinement (Issue 1): always-visible scheduling-mode chip, so a
+       next_available/fixed journey can never be visually mistaken for an
+       arrive_by journey that met its deadline. */
+    .tc-mode { font-size: 11px; font-weight: 700; color: var(--brand); background: rgba(87,6,140,.08); border: 1px solid rgba(87,6,140,.25); border-radius: 999px; padding: 2px 9px; }
+    .tc-deadline-note { font-size: 12.5px; color: #b45309; background: rgba(245,158,11,.1); border: 1px solid rgba(245,158,11,.35); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
+    /* Phase 3 refinement (Issue 3): less nested framing -- the Today card's
+       own sections (arrival line, timeline, ride home) sit directly on the
+       white card rather than inside extra boxed wrappers wherever possible. */
+    .today-card { padding: 16px 16px 12px; }
+
+    /* ===== Build 5 Phase 4: Commutes screen (COMMUTES.png layout) ===== */
+    .cx-section-label { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 2px 8px; }
+    .cx-section-label:first-child { margin-top: 4px; }
+    .cx-card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px 16px; margin-bottom: 4px; }
+    /* Vertical route timeline: icon column + connecting line + label column */
+    .cx-route { display: flex; flex-direction: column; }
+    .cx-route-row { display: flex; align-items: center; gap: 12px; padding: 7px 0; position: relative; }
+    .cx-route-row:not(:last-child)::after {
+      content: ''; position: absolute; left: 11px; top: 32px; bottom: -7px; width: 1px; background: var(--border);
+    }
+    .cx-route-icon { width: 23px; height: 23px; flex: none; display: grid; place-items: center; color: var(--brand); background: var(--card); z-index: 1; }
+    .cx-route-icon svg { width: 18px; height: 18px; }
+    .cx-route-text { font-size: 15px; color: var(--text); font-weight: 600; }
+    .cx-route-sub { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+    /* Weekly schedule rows */
+    .cx-week-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+    .cx-week-row:last-child { border-bottom: none; }
+    .cx-week-day { font-size: 15px; font-weight: 700; color: var(--text); min-width: 76px; flex: none; }
+    .cx-week-times { font-size: 14.5px; color: var(--text); flex: 1 1 auto; }
+    .cx-week-check { width: 26px; height: 26px; flex: none; accent-color: var(--brand); cursor: pointer; }
+    /* Preferences */
+    .cx-pref-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .cx-pref-row:last-child { border-bottom: none; }
+    .cx-pref-label { font-size: 14.5px; font-weight: 700; color: var(--text); }
+    .cx-pref-value { font-size: 14.5px; color: var(--muted); font-weight: 600; }
+    .cx-pref-input { width: 72px; text-align: right; font-size: 14.5px; font-weight: 600; border: 1px solid var(--border); border-radius: 8px; padding: 5px 7px; color: var(--text); }
+    .cx-actions { display: flex; gap: 10px; margin-top: 12px; }
+    .cx-actions .link-btn { flex: none; }
+    .cx-empty { text-align: center; padding: 40px 18px; }
+    .cx-empty h2 { margin: 0 0 8px; }
+    .cx-empty p { color: var(--muted); font-size: 14px; margin: 0 0 20px; }
+    .cx-featured-badge { font-size: 10.5px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--brand); background: rgba(87,6,140,.1); border: 1px solid rgba(87,6,140,.3); border-radius: 999px; padding: 2px 8px; }
+    .cx-ambiguous-note { font-size: 12.5px; color: #b45309; background: rgba(245,158,11,.1); border: 1px solid rgba(245,158,11,.35); border-radius: 10px; padding: 10px 12px; margin: 0 0 14px; }
+    /* Simple leg-editor rows reused from the legacy sheet, restyled minimally */
+    .cx-legset-label { font-size: 12.5px; font-weight: 800; color: var(--brand); text-transform: uppercase; letter-spacing: .03em; margin: 14px 0 6px; }
     
     /* Journey summary section */
     .journey-summary { background: var(--card-2); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin: 14px 0; }
@@ -254,7 +397,7 @@
     /* Prominent total-journey time + compact map + full-journey breakdown */
     .cd-total {
       margin: 10px auto 2px; display: inline-block; font-size: 15px; color: var(--text);
-      background: rgba(124,58,237,.1); border: 1px solid rgba(124,58,237,.35);
+      background: rgba(87,6,140,.1); border: 1px solid rgba(87,6,140,.35);
       padding: 7px 14px; border-radius: 999px; font-weight: 600;
     }
     .cd-total strong { color: var(--brand); font-size: 17px; }
@@ -285,24 +428,22 @@
     .cd-k { color: var(--muted); font-size: 13.5px; }
     .cd-v { font-weight: 600; font-size: 13.5px; text-align: right; }
 
-    .cd-legs { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin: 14px 0 4px; }
-    .leg-pill {
-      font-size: 12px; font-weight: 700; padding: 5px 11px; border-radius: 999px;
-      background: var(--card-2); border: 1px solid var(--border); color: var(--muted);
-    }
-    .leg-pill.on { background: rgba(124,58,237,.14); border-color: var(--brand); color: var(--brand); }
+    /* Phase 3 refinement (Issue 2): the leg-selection pills were redundant
+       with the always-visible journey timeline and were removed from the
+       Today card; rule intentionally left out (no .cd-legs/.leg-pill markup
+       is rendered anymore). */
 
     .cd-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
     .cd-note { font-size: 11.5px; color: var(--muted); margin: 14px 0 0; }
 
-    /* Buttons */
+    /* Buttons (Phase 2: solid background, no decorative gradient; minimal shadow) */
     .btn {
       width: 100%; padding: 15px; font-size: 16px; font-weight: 800; color: #fff;
       border: none; border-radius: 14px; cursor: pointer;
-      background: linear-gradient(135deg, var(--brand) 0%, var(--brand-2) 100%);
-      box-shadow: 0 6px 18px rgba(124,58,237,0.32);
+      background: var(--brand);
+      box-shadow: 0 2px 8px rgba(87,6,140,0.18);
     }
-    .btn:active { transform: translateY(1px); }
+    .btn:active { transform: translateY(1px); background: var(--brand-2); }
     .btn-ghost {
       background: transparent; color: var(--brand);
       border: 1px solid var(--border); box-shadow: none;
@@ -327,12 +468,12 @@
     /* ===== Onboarding sheet ===== */
     #sheet {
       position: fixed; inset: 0; background: rgba(40,30,20,.45); backdrop-filter: blur(3px);
-      display: none; align-items: flex-end; justify-content: center; z-index: 50;
+      display: none; align-items: flex-end; justify-content: center; z-index: 250; /* above .bottom-nav (200) while open */
     }
     #sheet.open { display: flex; }
     #drawer {
       position: fixed; inset: 0; background: rgba(40,30,20,.45); backdrop-filter: blur(3px);
-      display: none; align-items: flex-end; justify-content: center; z-index: 50;
+      display: none; align-items: flex-end; justify-content: center; z-index: 250; /* above .bottom-nav (200) while open */
     }
     #drawer.open { display: flex; }
     .sheet-panel {
@@ -358,7 +499,7 @@
       flex: 1 1 auto; min-width: 42px; padding: 10px 4px; font-size: 13px; font-weight: 700; cursor: pointer;
       background: var(--card-2); border: 1px solid var(--border); border-radius: 10px; color: var(--muted);
     }
-    .day-toggle.on { background: rgba(124,58,237,.14); border-color: var(--brand); color: var(--brand); }
+    .day-toggle.on { background: rgba(87,6,140,.14); border-color: var(--brand); color: var(--brand); }
     .legs-edit { margin: 4px 0 12px; }
     .leg-edit { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 10px; }
     .leg-edit-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 14px; margin-bottom: 10px; }
@@ -368,24 +509,27 @@
     .welcome {
       max-width: 480px; margin: 0 auto; padding: 32px 20px; text-align: center;
     }
-    .welcome h1 {
+    .welcome-brand { margin: 0 0 8px; color: var(--brand); font-weight: 800; }
+    .welcome h2 {
       font-size: 28px; font-weight: 800; margin: 0 0 12px; color: var(--text);
     }
     .welcome-lead {
       font-size: 16px; color: var(--muted); margin: 0 0 28px; line-height: 1.5;
     }
     .welcome-actions {
-      display: flex; flex-direction: column; gap: 12px; margin-bottom: 24px;
+      display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px;
     }
+    .welcome-actions .btn { padding: 10px 12px; }
+    .welcome-action-hint { display: block; margin-top: 2px; font-size: 13px; line-height: 1.35; font-weight: 500; }
     .welcome-note {
       font-size: 13px; color: var(--muted); line-height: 1.6; margin: 0;
-      padding: 16px; background: rgba(124,58,237,.08); border-radius: 12px;
-      border: 1px solid rgba(124,58,237,.2);
+      padding: 16px; background: rgba(87,6,140,.08); border-radius: 12px;
+      border: 1px solid rgba(87,6,140,.2);
     }
     .btn-primary {
       background: var(--brand); color: white; font-weight: 700;
     }
-    .btn-primary:active { background: #6d28d9; }
+    .btn-primary:active { background: var(--brand-2); }
 
     /* Toast notifications */
     .toast {
@@ -407,26 +551,285 @@
       background: rgba(239,68,68,.1); border: 1px solid #ef4444; border-radius: 12px;
       font-size: 14px; color: #ef4444; line-height: 1.5;
     }
+
+    /* Build 5: Connection Copilot Chat Interface */
+    body:has(.ask-view.active) {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+      min-height: 0;
+    }
+    body:has(.ask-view.active) .app-header,
+    body:has(.ask-view.active) .bottom-nav {
+      flex: none;
+      width: 100%;
+    }
+    body:has(.ask-view.active) .bottom-nav { position: static; }
+    .ask-view.active {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      width: 100%;
+      max-width: 560px;
+      min-height: 0;
+      margin: 0 auto;
+      background: var(--card);
+    }
+    .ask-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-wrap: anywhere;
+      padding: 16px;
+    }
+    .ask-scroll:focus-visible { outline-offset: -2px; }
+    .ask-context {
+      background: var(--card-2);
+      border-radius: 16px 16px 16px 4px;
+      padding: 12px 14px;
+      width: fit-content;
+      max-width: 90%;
+      margin: 0 0 12px;
+      white-space: pre-line;
+    }
+    .ask-setup { min-height: 45px; margin-bottom: 12px; }
+    .ask-setup[hidden] { display: none; }
+    .copilot-messages {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .copilot-message {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 85%;
+    }
+    .copilot-message.user {
+      align-self: flex-end;
+    }
+    .copilot-message.assistant {
+      align-self: flex-start;
+    }
+
+    .copilot-bubble {
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-size: 16px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .copilot-message.user .copilot-bubble {
+      background: var(--brand);
+      color: #fff;
+      border-top-right-radius: 4px;
+    }
+    .copilot-message.assistant .copilot-bubble {
+      background: var(--card-2);
+      color: var(--text);
+      border-top-left-radius: 4px;
+    }
+
+    .copilot-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 13px;
+      max-width: 85%;
+    }
+    .copilot-card-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 8px;
+    }
+    .copilot-card-row:last-child {
+      margin-bottom: 0;
+    }
+    .copilot-card-label {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .copilot-card-value {
+      font-weight: 600;
+      color: var(--text);
+    }
+    .copilot-card-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      margin-top: 8px;
+    }
+    .copilot-card-badge.comfortable {
+      background: rgba(20, 184, 166, 0.12);
+      color: #0f766e;
+    }
+    .copilot-card-badge.tight {
+      background: rgba(245, 158, 11, 0.12);
+      color: #92400e;
+    }
+    .copilot-card-badge.demo {
+      background: rgba(20, 184, 166, 0.12);
+      color: #0f766e;
+    }
+    .copilot-card-badge.live {
+      background: rgba(34, 211, 238, 0.12);
+      color: #0e7490;
+    }
+
+    .demo-note { margin: 0 0 6px; color: var(--muted); }
+    .demo-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .demo-actions .btn, .welcome-actions .btn, .explore-mta-link { min-height: 45px; }
+    .demo-actions .btn { flex: 1 1 auto; }
+    .explore-mta-link { display: inline-flex; align-items: center; justify-content: center; color: var(--brand); }
+    #ask-panel[hidden] { display: none; }
+    #ask-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+    #today-ask #ask-panel { margin-top: 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); }
+    #today-ask .ask-scroll { max-height: 280px; }
+    #today-ask .ask-scroll:not(:has(.copilot-message)),
+    #today-ask #ask-context, #today-ask #copilot-suggestions,
+    #view-ask .ask-inline-only { display: none; }
+    .today-ask-jump { min-height: 45px; }
+    .ask-inline-title { font-size: 18px; margin: 12px 16px 0; }
+    #today-quick-questions .copilot-suggestion { flex: 1 1 120px; text-align: left; }
+
+    .ask-controls { flex: none; padding: 8px 16px 12px; }
+    .ask-ai-options { margin-bottom: 8px; }
+    .ask-ai-options label { display: flex; align-items: center; gap: 8px; min-height: 44px; width: fit-content; }
+    .ask-ai-options input { accent-color: var(--brand); }
+    .ask-ai-note, .copilot-ai-label { color: var(--muted); font-size: 13px; }
+    .ask-ai-note { margin: 0; }
+    .copilot-suggestions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .copilot-suggestions:not(:empty) { margin-bottom: 8px; }
+    .copilot-suggestion {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      min-height: 45px;
+      padding: 6px 12px;
+      font: inherit;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .copilot-suggestion:hover { border-color: var(--brand); color: var(--brand); }
+    .copilot-input-container { display: flex; gap: 8px; }
+    .copilot-input {
+      flex: 1;
+      min-width: 0;
+      min-height: 48px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font: inherit;
+      background: var(--card);
+      color: var(--text);
+    }
+    .copilot-send {
+      min-width: 48px;
+      min-height: 48px;
+      border-radius: 10px;
+      background: var(--brand);
+      color: #fff;
+      border: none;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+    }
+    .copilot-send:hover { background: var(--brand-2); }
+
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="brand">
-      <div class="logo">L</div>
-      <h1>LinkWise</h1>
+  <!-- Build 5 Phase 2: persistent purple header (date + contextual title). -->
+  <header id="app-header" class="app-header">
+    <div class="app-header-text">
+      <p class="app-header-date" id="headerDate"></p>
+      <h1 class="app-header-title" id="headerTitle">LinkWise</h1>
     </div>
-    <div class="app-branding">
-      <div class="app-descriptor">Your personal commute connection assistant</div>
-      <div class="app-supporting">Know your journey, understand your transfers, and stay prepared when plans change.</div>
-    </div>
-    <span class="mock-pill">Prototype · DEMO simulated NJ route + LIVE MTA feed</span>
+    <div class="app-header-avatar" aria-hidden="true">L</div>
+  </header>
+
+  <!-- TODAY tab view (Phase 3 refinement): the purple header above already
+       carries the LinkWise identity + date/greeting, so the large repeated
+       logo, product description, and "Prototype" marketing banner that used
+       to repeat here were dropped as redundant clutter (Issue 2). -->
+  <div class="wrap tab-view active" id="view-today">
 
     <!-- Dashboard: saved commutes + suggestion + manual switch -->
-    <section id="dashboard"></section>
+    <section id="dashboard"><p role="status">Loading LinkWise…</p></section>
 
     <!-- Countdown: the centerpiece -->
-    <section id="countdown"></section>
+    <section id="countdown" tabindex="-1"></section>
+    <div id="today-ask"></div>
   </div>
+
+  <!-- COMMUTES tab view (Build 5 Phase 4): dedicated Commutes screen,
+       replacing the old bottom-sheet drawer as the Commutes tab's content.
+       The old drawer markup/functions further below are kept, UNUSED, until
+       feature parity is independently verified (see renderCommutesScreen()
+       in app.js) -- never shown at the same time as this screen. -->
+  <div class="wrap tab-view" id="view-commutes">
+    <section id="commutesScreen"></section>
+  </div>
+
+  <section class="tab-view ask-view ph-no-capture ph-no-autocapture" id="view-ask" role="tabpanel" aria-labelledby="navAskBtn">
+    <div id="ask-panel" class="ph-no-capture ph-no-autocapture">
+      <h2 class="ask-inline-only ask-inline-title">Ask about this trip</h2>
+      <div class="ask-scroll" id="ask-scroll" role="region" aria-label="Ask conversation" tabindex="0">
+        <p class="ask-context" id="ask-context"></p>
+        <button class="btn btn-ghost ask-setup" id="ask-setup" type="button" hidden>Open Commutes</button>
+        <div class="copilot-messages" id="copilot-messages" role="log" aria-label="Messages"></div>
+      </div>
+      <div class="ask-controls">
+        <div class="ask-ai-options" id="ask-ai-options" hidden>
+          <label><input id="ask-ai-toggle" type="checkbox" aria-describedby="ask-ai-note" autocomplete="off" /> AI interpretation</label>
+          <p class="ask-ai-note" id="ask-ai-note">Eligible questions go to OpenRouter. Train times are calculated locally.</p>
+        </div>
+        <div class="copilot-suggestions" id="copilot-suggestions" role="group" aria-label="Suggested questions"></div>
+        <div class="copilot-suggestions ask-inline-only" id="today-quick-questions" role="group" aria-label="Quick questions">
+          <button type="button" class="copilot-suggestion">I missed my train</button>
+          <button type="button" class="copilot-suggestion">Can I make my connection?</button>
+          <button type="button" class="copilot-suggestion">When will I arrive?</button>
+          <button type="button" class="copilot-suggestion">What's my next option?</button>
+        </div>
+        <form class="copilot-input-container" id="ask-form">
+          <input type="text" id="copilot-input" class="copilot-input" aria-label="Question about your commute"
+            placeholder="Ask about your commute" autocomplete="off" enterkeyhint="send" />
+          <button class="copilot-send" id="copilot-send-btn" type="submit" aria-label="Send question">
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- Build 5 Phase 2: bottom tab navigation. -->
+  <nav id="mainNav" class="bottom-nav" role="tablist" aria-label="Main navigation">
+    <button class="nav-tab" id="navTodayBtn" role="tab" aria-selected="true" aria-controls="view-today">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+      Today
+    </button>
+    <button class="nav-tab" id="navCommutesBtn" role="tab" aria-selected="false" aria-controls="view-commutes">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+      Commutes
+    </button>
+    <button class="nav-tab" id="navAskBtn" role="tab" aria-selected="false" aria-controls="view-ask">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+      Ask
+    </button>
+  </nav>
 
   <!-- Onboarding sheet -->
   <div id="sheet">
@@ -453,6 +856,7 @@
     <button id="ph-decline" style="cursor:pointer;border:1px solid #475569;border-radius:8px;padding:8px 12px;font-weight:600;font-size:13px;color:#e2e8f0;background:transparent;">Decline recording</button>
   </div>
 
-  <script src="app.js?v=1"></script>
+  <script src="connection_copilot.js?v=2"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

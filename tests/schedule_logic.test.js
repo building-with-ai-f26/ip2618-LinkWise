@@ -107,12 +107,12 @@ console.log('\ndescribeService — display fields');
 
 console.log('\nsuggestCommuteId — day/time relevance');
 {
-  // Build 4: Personal samples removed. The only seeded sample is live_api_demo.
-  // suggestCommuteId reads module-level `commutes`; it was seeded during boot.
+  // The public demo timetable is loaded alongside the MTA sample.
+  // The seeded MTA example opens only from the separate technical demo entry.
   const morningId = suggestCommuteId(wed(7, 30)); // morning window
-  check('morning time suggests "live_api_demo" (only sample)', morningId === 'live_api_demo', morningId);
+  check('morning does not suggest the MTA technical demo', morningId === 'demo_arrive_by_flagship', morningId);
   const eveningId = suggestCommuteId(wed(17, 0)); // evening window
-  check('evening time suggests "live_api_demo" (only sample)', eveningId === 'live_api_demo', eveningId);
+  check('evening does not suggest the MTA technical demo', eveningId === 'demo_arrive_by_flagship', eveningId);
 }
 
 // ---------------------------------------------------------------------------
@@ -533,7 +533,7 @@ console.log('\nFEATURED RANKING — Monday flagship vs older weekday commute');
     suggestCommuteId(monLate) === 'older_commute', suggestCommuteId(monLate));
 }
 
-console.log('\nSEEDING — existing localStorage keeps data, gains new sample once, no resurrection');
+console.log('\nSEEDING — existing localStorage keeps data, only demo samples are seeded');
 {
   // Simulate an existing user (old set, no SEEDED_KEY) using the real localStorage
   // path. We drive loadCommutes through the sandbox localStorage stub.
@@ -546,7 +546,8 @@ console.log('\nSEEDING — existing localStorage keeps data, gains new sample on
   loadCommutes();
   const ids = getCommutes().map(c => c.id);
   check('existing commutes preserved', ids.includes('morning_to_nyu') && ids.includes('evening_home'));
-  check('new sample (flagship) is introduced to an existing user', ids.includes('monday_nyu_flagship'));
+  check('scheduled example is not added to existing user storage', !ids.includes('monday_nyu_flagship'));
+  check('legacy synthetic demo is still seeded', ids.includes('demo_arrive_by_flagship'));
   check('no duplicate ids after seeding', new Set(ids).size === ids.length, ids.join(','));
   const saved33 = getCommutes().find(c => c.id === 'morning_to_nyu');
   check('saved destination preserved (still 33rd Street, not substituted)', saved33.legs[1].serviceId === 'path_hoboken_to_33rd');
@@ -554,9 +555,9 @@ console.log('\nSEEDING — existing localStorage keeps data, gains new sample on
     journeyNodes(saved33).some(nd => /33rd Street/.test(nd.name)));
 
   // A user who DELETES a seeded sample must not have it resurrected on reload.
-  deleteCommute('monday_nyu_flagship');
+  deleteCommute('demo_arrive_by_flagship');
   loadCommutes();
-  check('deleted sample is NOT re-seeded on reload', !getCommutes().some(c => c.id === 'monday_nyu_flagship'));
+  check('deleted sample is NOT re-seeded on reload', !getCommutes().some(c => c.id === 'demo_arrive_by_flagship'));
 }
 
 // ---------------------------------------------------------------------------

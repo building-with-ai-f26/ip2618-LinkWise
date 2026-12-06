@@ -11,7 +11,7 @@ const demoSchedule = JSON.parse(fs.readFileSync(path.join(root, 'docs/app/data/d
 const appHtml = fs.readFileSync(path.join(root, 'docs/app/index.html'), 'utf8');
 
 const appSrc = fs.readFileSync(path.join(root, 'docs/app/app.js'), 'utf8')
-  + '\n;Object.assign(globalThis, { ScheduleService, legStatus, commutePlan });';
+  + '\n;Object.assign(globalThis, { ScheduleService, legStatus, commutePlan, sourceBadge });';
 
 const noop = () => {};
 const fakeEl = () => ({
@@ -31,7 +31,7 @@ sandbox.window = sandbox;
 vm.createContext(sandbox);
 vm.runInContext(appSrc, sandbox, { filename: 'app.js' });
 
-const { ScheduleService, legStatus, commutePlan } = sandbox;
+const { ScheduleService, legStatus, commutePlan, sourceBadge } = sandbox;
 
 ScheduleService.init(schedule);
 ScheduleService.addScheduledDoc(demoSchedule);
@@ -74,6 +74,11 @@ console.log('\nTest 2: Demo Services Never Called LIVE or SCHEDULED');
   const status = legStatus({ serviceId: demoService }, testDate);
   check('legStatus returns DEMO for demo service', status === 'DEMO', status);
   check('legStatus never returns LIVE for demo', status !== 'LIVE');
+  const demoBadge = sourceBadge({ serviceId: 'hblr_port_imperial_to_hblr_hoboken' });
+  check('The Today badge labels the synthetic timetable DEMO and describes it as simulated',
+    demoBadge.key === 'demo' && />DEMO</.test(demoBadge.pill) && /simulated/i.test(demoBadge.note));
+  const mockBadge = sourceBadge(null);
+  check('The MOCK badge remains distinct from DEMO', mockBadge.key === 'mock' && />MOCK</.test(mockBadge.pill));
   check('legStatus never returns SCHEDULED for demo', status !== 'SCHEDULED');
 }
 
@@ -186,9 +191,8 @@ console.log('\nTest 7: MTA LIVE Behavior Unchanged');
   check('MTA service has feedUrl', mtaSvc && mtaSvc.feedUrl && mtaSvc.feedUrl.length > 0);
 }
 
-console.log('\nTest 8: UI Text Labeling (from HTML)');
+console.log('\nTest 8: UI Text Labeling');
 {
-  check('App HTML mock pill mentions SIMULATED', /SIMULATED/i.test(appHtml) && /mock-pill/.test(appHtml));
   check('App HTML does not claim "real SCHEDULED PATH/HBLR"', 
     !/real SCHEDULED PATH|real.*PATH.*HBLR.*SCHEDULED/i.test(appHtml) ||
     /SIMULATED|DEMO/.test(appHtml));

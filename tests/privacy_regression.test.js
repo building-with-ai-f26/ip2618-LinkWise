@@ -220,6 +220,60 @@ console.log('\nSample Commute IDs — No Personal References');
     'IDs: ' + allSamples.map(s => s.id).join(', '));
 }
 
+console.log('\nAsk rendering and analytics privacy');
+{
+  const sb = createSandbox();
+  const captured = [];
+  const elements = new Map();
+  const node = tagName => ({
+    tagName, textContent: '', style: {}, children: [], handlers: {},
+    appendChild(child) { this.children.push(child); },
+    addEventListener(event, handler) { this.handlers[event] = handler; }
+  });
+  sb.document.getElementById = id => {
+    if (!elements.has(id)) elements.set(id, node(id));
+    return elements.get(id);
+  };
+  sb.document.createElement = node;
+  sb.document.createTextNode = textContent => ({ textContent });
+  sb.posthog = { capture: (...args) => captured.push(args) };
+  sb.setTimeout = callback => callback();
+  vm.runInContext(fs.readFileSync(path.join(root, 'docs/app/connection_copilot.js'), 'utf8'), sb);
+  sb.initCopilot();
+
+  const markup = '<span data-fixture="private">Fixture only</span>';
+  const prompt = `What time will I arrive? ${markup} **literal**`;
+  const input = sb.document.getElementById('copilot-input');
+  input.value = prompt;
+  sb.document.getElementById('ask-form').handlers.submit({ preventDefault() {} });
+  const messages = sb.document.getElementById('copilot-messages');
+  const userBubble = messages.children[0].children[0];
+  check('sending a prompt renders markup and stars as literal text',
+    !userBubble.innerHTML && userBubble.children.length === 1 && userBubble.children[0].textContent === prompt);
+  check('the Ask event contains only the known intent and no message or commute details',
+    JSON.stringify(captured) === JSON.stringify([['copilot_message_sent', { intent: 'arrival_time' }]]));
+
+  sb.addMessage('assistant', `**${markup}**\nFixture reply`, { type: 'next-commute', name: markup });
+  const reply = messages.children.at(-1);
+  const assistantBubble = reply.children[0];
+  check('assistant markup is plain text inside the supported bold format',
+    !assistantBubble.innerHTML && assistantBubble.children[1]?.tagName === 'strong' &&
+    assistantBubble.children[1].textContent === markup && assistantBubble.children[2].textContent === '\nFixture reply');
+  check('Ask card values escape HTML characters',
+    reply.children[1].innerHTML.includes('&lt;span data-fixture=&quot;private&quot;&gt;') &&
+    !reply.children[1].innerHTML.includes(markup));
+
+  const html = fs.readFileSync(path.join(root, 'docs/app/index.html'), 'utf8');
+  const masks = html.match(/maskTextSelector:\s*'([^']+)'/)?.[1].split(',').map(selector => selector.trim()) || [];
+  check('replay masking covers the full message and suggestion containers for every sender',
+    masks.includes('#ask-context') && masks.includes('#copilot-messages') && masks.includes('#copilot-suggestions') &&
+    html.includes('id="copilot-messages"') && html.includes('id="copilot-suggestions"'));
+  check('Ask panel opts out of interaction autocapture and copied text is disabled',
+    /<section[^>]*\bph-no-autocapture\b[^>]*id="view-ask"/.test(html) &&
+    /capture_copied_text:\s*false/.test(html));
+  check('replay input masking remains enabled', /maskAllInputs:\s*true/.test(html));
+}
+
 // ===========================================================================
 //  Summary
 // ===========================================================================
